@@ -1,0 +1,8 @@
+/target
+/dist
+*.app/
+.DS_Store
+*.png
+!assets/**/*.png
+*.icns
+!assets/**/*.icns

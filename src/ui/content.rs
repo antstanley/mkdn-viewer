@@ -1,0 +1,582 @@
+use gpui::{Context, FontWeight, ObjectFit, SharedString, div, img, prelude::*, px};
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use crate::frontmatter::{Frontmatter, PropertyValue};
+use crate::theme::ThemePalette;
+use crate::ui::blocks::{RenderCtx, render_block, render_code_block_element, render_footnotes};
+use crate::ui::{ActiveDocument, ViewerView};
+
+pub fn render_content_pane(
+    view: &ViewerView,
+    pal: &ThemePalette,
+    max_width_px: Option<f32>,
+    cx: &mut Context<ViewerView>,
+) -> impl IntoElement {
+    let wrap_centered = |child: gpui::AnyElement| -> gpui::AnyElement {
+        let mut slot = div().flex().flex_col().w_full().min_w(px(0.0));
+        if let Some(max_w) = max_width_px {
+            slot = slot.max_w(px(max_w));
+        }
+        slot.child(child).into_any_element()
+    };
+
+    let mut scroll_children: Vec<gpui::AnyElement> = Vec::new();
+    match &view.document {
+        ActiveDocument::Markdown { path, parsed, .. } => {
+            let base_dir = path.parent().map(|p| p.to_path_buf());
+            let mut visited_embeds = HashSet::new();
+            visited_embeds.insert(path.clone());
+
+            // 1. Frontmatter properties card (index 0 when present — matches heading_indices offset)
+            if let Some(ref fm) = parsed.frontmatter {
+                scroll_children.push(wrap_centered(
+                    render_frontmatter_card(fm, view.frontmatter_expanded, pal, cx)
+                        .into_any_element(),
+                ));
+            }
+
+            // 2. Document blocks as direct scroll children so `#anchor` jumps hit exact block indices!
+            let rctx = RenderCtx {
+                pal,
+                font_size: view.font_size,
+                max_media_width: max_width_px.unwrap_or(1120.0),
+                base_dir: base_dir.as_deref(),
+                file_tree: &view.file_tree,
+                active_file: view.active_file.as_deref(),
+                toggled_blocks: &view.toggled_blocks,
+                copied_block_id: view.copied_block.as_ref().map(|(id, _)| id.as_str()),
+                visited_embeds: &visited_embeds,
+            };
+
+            for (idx, block) in parsed.blocks.iter().enumerate() {
+                let id_prefix = format!("b{idx}");
+                let block_el = render_block(block, &id_prefix, &rctx, cx);
+                scroll_children.push(wrap_centered(block_el));
+            }
+
+            // 3. Footnotes section
+            if !parsed.footnotes.is_empty() {
+                scroll_children.push(wrap_centered(render_footnotes(
+                    &parsed.footnotes,
+                    &rctx,
+                    cx,
+                )));
+            }
+
+            // Comfortable bottom breathing room
+            scroll_children.push(div().h(px(72.0)).into_any_element());
+        }
+        ActiveDocument::Svg {
+            path,
+            raw,
+            rendered_light,
+            rendered_dark,
+            show_source,
+        } => {
+            let result = match pal.mode {
+                crate::theme::ThemeMode::Light => rendered_light.as_ref(),
+                crate::theme::ThemeMode::Dark => rendered_dark.as_ref(),
+            };
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "image.svg".to_string());
+            let show_src = *show_source;
+            let raw_clone = raw.clone();
+
+            scroll_children.push(wrap_centered(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .pb_3()
+                            .border_b_1()
+                            .border_color(pal.border)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .font_family(pal.heading_font)
+                                            .text_size(px(view.font_size * 1.4))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(pal.text_heading)
+                                            .child(file_name),
+                                    )
+                                    .when_some(
+                                        result.and_then(|r| r.as_ref().ok()),
+                                        |el, svg| {
+                                            el.child(
+                                                div()
+                                                    .px_2()
+                                                    .py(px(2.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(pal.bg_tag)
+                                                    .text_xs()
+                                                    .text_color(pal.text_tag)
+                                                    .child(format!(
+                                                        "{:.0} × {:.0} px",
+                                                        svg.logical_width, svg.logical_height
+                                                    )),
+                                            )
+                                        },
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-svg-toggle-source")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(pal.border)
+                                    .bg(pal.surface_card)
+                                    .hover(|s| s.bg(pal.surface_hover))
+                                    .text_xs()
+                                    .text_color(pal.text_secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let ActiveDocument::Svg { show_source, .. } =
+                                            &mut this.document
+                                        {
+                                            *show_source = !*show_source;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(if show_src {
+                                        "View Vector"
+                                    } else {
+                                        "View XML Source"
+                                    }),
+                            ),
+                    )
+                    .child(if show_src {
+                        render_code_block_element(
+                            "standalone-svg-src",
+                            Some("xml"),
+                            &raw_clone,
+                            pal,
+                            view.font_size,
+                            view.copied_block.as_ref().map(|(id, _)| id.as_str()),
+                            cx,
+                        )
+                    } else {
+                        match result {
+                            Some(Ok(svg)) => {
+                                let max_w = max_width_px.unwrap_or(1120.0) - 40.0;
+                                let scale = (max_w / svg.logical_width).min(2.0).max(0.2);
+                                let disp_w = (svg.logical_width * scale).min(max_w);
+                                let disp_h = svg.logical_height * (disp_w / svg.logical_width);
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w_full()
+                                    .p_6()
+                                    .rounded(px(10.0))
+                                    .bg(pal.surface_card)
+                                    .border_1()
+                                    .border_color(pal.border)
+                                    .child(
+                                        img(svg.image.clone())
+                                            .w(px(disp_w))
+                                            .h(px(disp_h))
+                                            .object_fit(ObjectFit::Contain),
+                                    )
+                                    .into_any_element()
+                            }
+                            Some(Err(err)) => div()
+                                .p_4()
+                                .rounded(px(8.0))
+                                .bg(pal.callout_danger.bg)
+                                .border_1()
+                                .border_color(pal.callout_danger.border)
+                                .text_color(pal.callout_danger.title)
+                                .text_sm()
+                                .child(format!("SVG render error: {err}"))
+                                .into_any_element(),
+                            None => div()
+                                .p_4()
+                                .text_sm()
+                                .text_color(pal.text_muted)
+                                .child("Rendering SVG…")
+                                .into_any_element(),
+                        }
+                    })
+                    .into_any_element(),
+            ));
+        }
+        ActiveDocument::Image { path } => {
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let path_buf: PathBuf = path.clone();
+            scroll_children.push(wrap_centered(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .w_full()
+                    .child(
+                        div()
+                            .font_family(pal.heading_font)
+                            .text_size(px(view.font_size * 1.3))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(pal.text_heading)
+                            .child(file_name),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .p_4()
+                            .rounded(px(10.0))
+                            .bg(pal.surface_card)
+                            .border_1()
+                            .border_color(pal.border)
+                            .child(
+                                img(path_buf)
+                                    .max_w_full()
+                                    .max_h(px(720.0))
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    )
+                    .into_any_element(),
+            ));
+        }
+        ActiveDocument::PlainText { path, raw } => {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_string);
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            scroll_children.push(wrap_centered(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .w_full()
+                    .child(
+                        div()
+                            .font_family(pal.heading_font)
+                            .text_size(px(view.font_size * 1.25))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(pal.text_heading)
+                            .child(name),
+                    )
+                    .child(render_code_block_element(
+                        "plain-text-file",
+                        ext.as_deref(),
+                        raw,
+                        pal,
+                        view.font_size,
+                        view.copied_block.as_ref().map(|(id, _)| id.as_str()),
+                        cx,
+                    ))
+                    .into_any_element(),
+            ));
+        }
+        ActiveDocument::Error { path, message } => {
+            scroll_children.push(wrap_centered(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_5()
+                    .rounded(px(10.0))
+                    .bg(pal.callout_danger.bg)
+                    .border_1()
+                    .border_color(pal.callout_danger.border)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(pal.callout_danger.title)
+                            .child(format!("Unable to open {}", path.display())),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(pal.text_primary)
+                            .child(message.clone()),
+                    )
+                    .into_any_element(),
+            ));
+        }
+        ActiveDocument::Empty => {
+            scroll_children.push(wrap_centered(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .py(px(96.0))
+                    .gap_4()
+                    .child(
+                        div()
+                            .font_family(pal.heading_font)
+                            .text_size(px(28.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(pal.text_heading)
+                            .child("mkdn-viewer"),
+                    )
+                    .child(
+                        div()
+                            .font_family(pal.prose_font)
+                            .text_base()
+                            .text_color(pal.text_secondary)
+                            .child(
+                                "Select a Markdown or SVG file from the sidebar, drop a file here, or press ⌘O.",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("btn-empty-open")
+                            .cursor_pointer()
+                            .px_4()
+                            .py_2()
+                            .rounded(px(7.0))
+                            .bg(pal.surface_card)
+                            .border_1()
+                            .border_color(pal.border_strong)
+                            .hover(|s| s.bg(pal.surface_hover))
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_heading)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.prompt_open_file_or_folder(window, cx);
+                            }))
+                            .child("Open File or Folder…"),
+                    )
+                    .into_any_element(),
+            ));
+        }
+    }
+
+    div()
+        .id("content-scroll-pane")
+        .track_scroll(&view.content_scroll)
+        .flex()
+        .flex_col()
+        .items_center()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .overflow_y_scroll()
+        .bg(pal.canvas_bg)
+        .px(px(36.0))
+        .py(px(28.0))
+        .gap(px(14.0))
+        .font_family(pal.prose_font)
+        .text_size(px(view.font_size))
+        .line_height(px(view.font_size * 1.65))
+        .text_color(pal.text_primary)
+        .children(scroll_children)
+}
+
+fn render_frontmatter_card(
+    fm: &Frontmatter,
+    expanded: bool,
+    pal: &ThemePalette,
+    cx: &mut Context<ViewerView>,
+) -> impl IntoElement {
+    let prop_count = fm.properties.len();
+    let format_label = fm.format.label();
+
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(9.0))
+        .bg(pal.surface_card)
+        .border_1()
+        .border_color(pal.border)
+        .overflow_hidden()
+        .font_family(pal.ui_font)
+        // Header bar
+        .child(
+            div()
+                .id("frontmatter-toggle-header")
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .py(px(8.0))
+                .bg(pal.surface_code_header)
+                .border_b_1()
+                .border_color(if expanded {
+                    pal.border_subtle
+                } else {
+                    gpui::transparent_black()
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.frontmatter_expanded = !this.frontmatter_expanded;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.text_muted)
+                                .child(if expanded { "▾" } else { "▸" }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_heading)
+                                .child("Properties"),
+                        )
+                        .child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(pal.bg_tag)
+                                .text_size(px(10.0))
+                                .text_color(pal.text_tag)
+                                .child(format_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(pal.text_muted)
+                        .child(format!(
+                            "{prop_count} {}",
+                            if prop_count == 1 { "field" } else { "fields" }
+                        )),
+                ),
+        )
+        // Expanded properties body
+        .when(expanded, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px_3()
+                    .py(px(10.0))
+                    .gap(px(6.0))
+                    .when_some(fm.parse_error.as_ref(), |el, err| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.callout_danger.title)
+                                .child(format!("Frontmatter parse warning: {err}")),
+                        )
+                    })
+                    .children(fm.properties.iter().enumerate().map(|(i, (key, val))| {
+                        let is_tags = key.eq_ignore_ascii_case("tags")
+                            || key.eq_ignore_ascii_case("tag");
+                        div()
+                            .id(SharedString::from(format!("fm-prop-{i}")))
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap_3()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .w(px(120.0))
+                                    .flex_shrink_0()
+                                    .text_color(pal.text_muted)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(key.clone()),
+                            )
+                            .child(render_property_value(val, is_tags, pal))
+                    })),
+            )
+        })
+}
+
+fn render_property_value(val: &PropertyValue, as_pills: bool, pal: &ThemePalette) -> gpui::AnyElement {
+    match val {
+        PropertyValue::String(s) => div()
+            .flex_1()
+            .text_color(pal.text_primary)
+            .child(s.clone())
+            .into_any_element(),
+        PropertyValue::Number(n) => div()
+            .flex_1()
+            .font_family(pal.mono_font)
+            .text_color(pal.text_link)
+            .child(n.clone())
+            .into_any_element(),
+        PropertyValue::Bool(b) => div()
+            .px(px(6.0))
+            .py(px(1.0))
+            .rounded(px(4.0))
+            .bg(if *b { pal.callout_tip.bg } else { pal.surface_code })
+            .text_color(if *b { pal.callout_tip.title } else { pal.text_muted })
+            .child(if *b { "true" } else { "false" })
+            .into_any_element(),
+        PropertyValue::Null => div()
+            .text_color(pal.text_muted)
+            .italic()
+            .child("null")
+            .into_any_element(),
+        PropertyValue::List(items) => div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .flex_1()
+            .gap(px(5.0))
+            .children(items.iter().map(|item| {
+                let text = if as_pills && !item.starts_with('#') {
+                    format!("#{item}")
+                } else {
+                    item.clone()
+                };
+                div()
+                    .px(px(7.0))
+                    .py(px(1.5))
+                    .rounded(px(999.0))
+                    .bg(pal.bg_tag)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .text_size(px(11.0))
+                    .text_color(pal.text_tag)
+                    .child(text)
+            }))
+            .into_any_element(),
+        PropertyValue::Object(entries) => div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .gap(px(3.0))
+            .pl_2()
+            .border_l_2()
+            .border_color(pal.border_subtle)
+            .children(entries.iter().map(|(k, v)| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .child(div().text_color(pal.text_muted).child(format!("{k}:")))
+                    .child(render_property_value(v, false, pal))
+            }))
+            .into_any_element(),
+    }
+}

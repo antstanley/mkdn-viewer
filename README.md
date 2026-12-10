@@ -1,0 +1,88 @@
+# mkdn-viewer
+
+A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built with **Rust** and **[GPUI](https://gpui.rs/)**, optimized for **Apple Silicon (ARM64 / `aarch64-apple-darwin`)**.
+
+## Highlights
+
+- **Bespoke Tactile Themes**
+  - **Light Mode — Paper · HB2**: Warm archival rag paper (`#F6F2E8`) with HB #2 graphite ink (`#3B3A36`), drafting blue-pencil links, and bundled open-source **Shantell Sans** pencil typography (plus an instant toggle to **Editorial** serif).
+  - **Dark Mode — Blackboard · Chalk**: Classroom slate blackboard (`#1B221E`) with soft powdery chalk (`#E7EAE3`), pastel chalk accents, and native macOS **Chalkboard SE** typography.
+- **2-Pane Workspace**
+  - **Collapsible Left Sidebar**: Recursive file-tree viewer showing the current folder and its children, directory expand/collapse, hidden-file toggle, active-file indicator, and live filesystem watching.
+  - **Right Content Pane**: Centered reading canvas with **variable character widths**:
+    - **Narrow** (`80ch`) — `⌘1`
+    - **Regular** (`100ch`) — `⌘2`
+    - **Wide** (`120ch`) — `⌘3`
+    - **Full** (`100%` pane width) — `⌘4`
+- **Complete Markdown Support**
+  - **CommonMark**: Headings (`H1`–`H6` with anchor scrolling), paragraphs, emphasis, strong, nested lists, blockquotes, horizontal rules, images, links, inline HTML (`<details>`, `<svg>`, `<img>`, `<br>`).
+  - **GFM**: Column-aligned tables, task lists (`- [x]` / `- [ ]`), strikethrough (`~~text~~`), footnotes, autolinks, and GitHub Alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`).
+  - **Obsidian Markdown**: `[[Wikilinks]]`, `[[Target|Alias]]`, `[[Note#Heading]]`, `![[Embedded Notes & Media]]`, `==Highlights==`, `%%Hidden Comments%%`, foldable callouts (`> [!tip]+` / `> [!warning]-`), `#tags`, and LaTeX math (`$...$` / `$$...$$`).
+  - **Frontmatter**: Full **YAML** (`---`), **TOML** (`+++`), and **JSON** frontmatter rendered as a collapsible Obsidian-style **Properties** card with tag pills and typed values.
+- **Syntax-Highlighted Code Blocks**
+  - Powered by `syntect` + `two-face` (150+ languages) with harmonized Paper/Pencil and Blackboard/Chalk palettes, line numbers, horizontal scrolling, and one-click **Copy**.
+- **Native Pure-Rust Mermaid Diagrams**
+  - Powered by `merman` (35 diagram families: Flowcharts, Sequence, Class, State, ER, Gantt, Pie, GitGraph, Mindmap, Timeline, Quadrant, XYChart, Sankey, C4, Architecture, etc.) with a custom hand-drawn **Paper & Chalkboard** sketch theme and a **Diagram / Source** toggle. Zero browser or Node.js runtime required.
+- **Full SVG Vector Rendering**
+  - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.
+- **macOS Native & CLI Ready**
+  - Launch directly from the terminal (`mkdn-viewer README.md`, `mkdn-viewer ./docs`), drag-and-drop files onto the window, or bundle as `MkdnViewer.app` and associate as macOS's default Markdown viewer for Finder double-clicks and "Open With".
+
+## CLI Usage
+
+```bash
+# Open a specific Markdown or SVG file (sidebar loads its parent folder)
+mkdn-viewer path/to/README.md
+
+# Open a folder (auto-selects README.md or first Markdown file)
+mkdn-viewer ./examples
+
+# Customize initial theme, reading width, and sidebar state
+mkdn-viewer examples/showcase.md --theme light --width narrow
+mkdn-viewer examples/showcase.md --theme dark --width wide --no-sidebar
+```
+
+## Building & Installing as Default macOS Viewer
+
+Build and install the Apple Silicon ARM64 `.app` bundle (with `Info.plist`, generated `AppIcon.icns`, Launch Services registration, and CLI symlink):
+
+```bash
+./macos/bundle.sh --install
+```
+
+Set **MkdnViewer** as the default macOS viewer for `.md`, `.markdown`, `.mkdn`, `.mdown`, and `.mdx` files:
+
+```bash
+./macos/set-default.sh
+# Or also associate .svg files:
+./macos/set-default.sh --include-svg
+```
+
+You can also associate it via Finder: right-click any `.md` file → **Get Info** → **Open with** → select **MkdnViewer** → **Change All…**.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `⌘B` or `⌘\` | Toggle file tree sidebar |
+| `⌘1` / `⌘2` / `⌘3` / `⌘4` | Switch width: Narrow (`80ch`) / Regular (`100ch`) / Wide (`120ch`) / Full |
+| `⌘⇧T` | Toggle Paper · HB2 (Light) ↔ Blackboard · Chalk (Dark) |
+| `⌘⇧F` | Toggle Handcrafted (Pencil/Chalk) ↔ Editorial font |
+| `⌘O` | Open file or folder |
+| `⌘R` | Reload current file and folder tree |
+| `⌘+` / `⌘-` / `⌘0` | Zoom text in / out / reset |
+| `⌘Q` | Quit |
+
+## Development
+
+```bash
+# Run the showcase directly
+cargo run -- examples/showcase.md
+
+# Run unit tests (frontmatter, Markdown/Obsidian, Mermaid, SVG, syntax highlighting)
+cargo test
+```
+
+## License
+
+MIT License. Bundled **Shantell Sans** font is licensed under the SIL Open Font License 1.1 (`assets/fonts/ShantellSans-OFL.txt`).

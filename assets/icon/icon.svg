@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="paperBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FAF6EC"/>
+      <stop offset="100%" stop-color="#E9E0CC"/>
+    </linearGradient>
+    <linearGradient id="slateCorner" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#222C27"/>
+      <stop offset="100%" stop-color="#141A17"/>
+    </linearGradient>
+    <linearGradient id="pencilBody" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E7BA52"/>
+      <stop offset="100%" stop-color="#C89328"/>
+    </linearGradient>
+    <clipPath id="squircleClip">
+      <rect x="64" y="64" width="896" height="896" rx="200"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#squircleClip)">
+    <!-- Warm Rag Paper Base -->
+    <rect x="64" y="64" width="896" height="896" fill="url(#paperBg)"/>
+
+    <!-- Subtle notebook ruled lines -->
+    <g stroke="#D9D0BC" stroke-width="4" opacity="0.85">
+      <line x1="64" y1="260" x2="960" y2="260"/>
+      <line x1="64" y1="360" x2="960" y2="360"/>
+      <line x1="64" y1="460" x2="960" y2="460"/>
+      <line x1="64" y1="560" x2="960" y2="560"/>
+      <line x1="64" y1="660" x2="960" y2="660"/>
+      <line x1="64" y1="760" x2="960" y2="760"/>
+    </g>
+
+    <!-- Classic notebook vertical margin line -->
+    <line x1="224" y1="64" x2="224" y2="960" stroke="#D99B8E" stroke-width="5" opacity="0.68"/>
+
+    <!-- Diagonal Blackboard / Chalk split corner -->
+    <polygon points="496,960 960,960 960,496" fill="url(#slateCorner)"/>
+    <line x1="498" y1="958" x2="958" y2="498" stroke="#8ECAE6" stroke-width="6" stroke-dasharray="18 12" opacity="0.72"/>
+
+    <!-- Bold HB2 Graphite "M" monogram -->
+    <path d="M266 640 L266 340 L336 340 L432 502 L528 340 L598 340 L598 640 L528 640 L528 458 L446 594 L418 594 L336 458 L336 640 Z"
+          fill="#3B3A36"/>
+
+    <!-- Powdery Chalk downward arrow on the blackboard corner -->
+    <path d="M776 692 L776 838 M724 786 L776 842 L828 786"
+          fill="none" stroke="#EAECE6" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Classic HB #2 Pencil resting across top-right -->
+    <g transform="translate(692, 266) rotate(-36)">
+      <rect x="-140" y="-25" width="220" height="50" rx="6" fill="url(#pencilBody)" stroke="#6B5118" stroke-width="6"/>
+      <line x1="-140" y1="-8" x2="80" y2="-8" stroke="#F4D37D" stroke-width="6"/>
+      <line x1="-140" y1="10" x2="80" y2="10" stroke="#A67618" stroke-width="5"/>
+      <!-- Ferrule + Eraser -->
+      <rect x="80" y="-25" width="34" height="50" fill="#C9CDD0" stroke="#5A5D60" stroke-width="5"/>
+      <rect x="114" y="-25" width="42" height="50" rx="10" fill="#DE9893" stroke="#7D4945" stroke-width="5"/>
+      <!-- Sharpened wood + HB2 graphite tip -->
+      <polygon points="-140,-25 -214,0 -140,25" fill="#E9CFA2" stroke="#6B5118" stroke-width="5" stroke-linejoin="round"/>
+      <polygon points="-184,-10 -216,0 -184,10" fill="#3B3A36"/>
+    </g>
+  </g>
+
+  <!-- Crisp outer squircle frame on top of clipped content -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="none" stroke="#C5BAA3" stroke-width="14"/>
+</svg>
