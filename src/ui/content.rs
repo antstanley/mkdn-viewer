@@ -5,15 +5,23 @@ use std::path::PathBuf;
 use crate::frontmatter::{Frontmatter, PropertyValue};
 use crate::theme::{ThemePalette, TypeScale};
 use crate::ui::blocks::{RenderCtx, render_block, render_code_block_element, render_footnotes};
+use crate::ui::diagram::{
+    render_zoom_controls, render_zoomable_svg_canvas, resolve_effective_viewport,
+};
 use crate::ui::{ActiveDocument, ViewerView};
 
 pub fn render_content_pane(
     view: &ViewerView,
     pal: &ThemePalette,
     max_width_px: Option<f32>,
+    available_pane_px: f32,
     cx: &mut Context<ViewerView>,
 ) -> impl IntoElement {
     let scale = TypeScale::from_base(view.font_size);
+    let effective_col_w = max_width_px
+        .map(|w| w.min(available_pane_px))
+        .unwrap_or(available_pane_px)
+        .max(320.0);
 
     let wrap_centered = |child: gpui::AnyElement| -> gpui::AnyElement {
         let mut slot = div().flex().flex_col().w_full().min_w(px(0.0));
@@ -52,11 +60,16 @@ pub fn render_content_pane(
                 pal,
                 scale,
                 nested: false,
-                max_media_width: max_width_px.unwrap_or(1120.0),
+                max_media_width: effective_col_w,
                 base_dir: base_dir.as_deref(),
                 file_tree: &view.file_tree,
                 active_file: view.active_file.as_deref(),
                 toggled_blocks: &view.toggled_blocks,
+                diagram_states: &view.diagram_states,
+                active_drag_id: view
+                    .active_diagram_drag
+                    .as_ref()
+                    .map(|d| d.diagram_id.as_str()),
                 copied_block_id: view.copied_block.as_ref().map(|(id, _)| id.as_str()),
                 visited_embeds: &visited_embeds,
             };
@@ -97,6 +110,36 @@ pub fn render_content_pane(
                 .unwrap_or_else(|| "image.svg".to_string());
             let show_src = *show_source;
             let raw_clone = raw.clone();
+            let svg_diag_id = "standalone-svg";
+            let svg_state = view.diagram_states.get(svg_diag_id);
+            let svg_dragging = view
+                .active_diagram_drag
+                .as_ref()
+                .is_some_and(|d| d.diagram_id == svg_diag_id);
+            let fallback_vw = (effective_col_w - 2.0).max(320.0);
+            let svg_zoom_controls = if !show_src {
+                result.and_then(|r| r.as_ref().ok()).map(|svg| {
+                    let eff = resolve_effective_viewport(
+                        svg_state,
+                        svg.logical_width,
+                        svg.logical_height,
+                        fallback_vw,
+                    );
+                    render_zoom_controls(
+                        svg_diag_id,
+                        svg.logical_width,
+                        svg.logical_height,
+                        fallback_vw,
+                        eff,
+                        svg_state.is_some_and(|s| s.expanded),
+                        pal,
+                        scale,
+                        cx,
+                    )
+                })
+            } else {
+                None
+            };
 
             scroll_children.push(wrap_centered(
                 div()
@@ -110,6 +153,8 @@ pub fn render_content_pane(
                             .flex_row()
                             .items_center()
                             .justify_between()
+                            .flex_wrap()
+                            .gap_2()
                             .pb_3()
                             .border_b_1()
                             .border_color(pal.border)
@@ -148,30 +193,38 @@ pub fn render_content_pane(
                             )
                             .child(
                                 div()
-                                    .id("btn-svg-toggle-source")
-                                    .cursor_pointer()
-                                    .px_2()
-                                    .py(px(4.0))
-                                    .rounded(px(5.0))
-                                    .border_1()
-                                    .border_color(pal.border)
-                                    .bg(pal.surface_card)
-                                    .hover(|s| s.bg(pal.surface_hover))
-                                    .text_xs()
-                                    .text_color(pal.text_secondary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let ActiveDocument::Svg { show_source, .. } =
-                                            &mut this.document
-                                        {
-                                            *show_source = !*show_source;
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(if show_src {
-                                        "View Vector"
-                                    } else {
-                                        "View XML Source"
-                                    }),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .when_some(svg_zoom_controls, |el, ctrl| el.child(ctrl))
+                                    .child(
+                                        div()
+                                            .id("btn-svg-toggle-source")
+                                            .cursor_pointer()
+                                            .px(px(9.0))
+                                            .py(px(3.0))
+                                            .rounded(px(5.0))
+                                            .border_1()
+                                            .border_color(pal.border)
+                                            .bg(pal.surface_card)
+                                            .hover(|s| s.bg(pal.surface_hover))
+                                            .text_size(px((scale.sm - 1.5).max(11.5)))
+                                            .text_color(pal.text_secondary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let ActiveDocument::Svg { show_source, .. } =
+                                                    &mut this.document
+                                                {
+                                                    *show_source = !*show_source;
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(if show_src {
+                                                "View Vector"
+                                            } else {
+                                                "View XML"
+                                            }),
+                                    ),
                             ),
                     )
                     .child(if show_src {
@@ -186,29 +239,24 @@ pub fn render_content_pane(
                         )
                     } else {
                         match result {
-                            Some(Ok(svg)) => {
-                                let max_w = max_width_px.unwrap_or(1120.0) - 40.0;
-                                let scale = (max_w / svg.logical_width).min(2.0).max(0.2);
-                                let disp_w = (svg.logical_width * scale).min(max_w);
-                                let disp_h = svg.logical_height * (disp_w / svg.logical_width);
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w_full()
-                                    .p_6()
-                                    .rounded(px(10.0))
-                                    .bg(pal.surface_card)
-                                    .border_1()
-                                    .border_color(pal.border)
-                                    .child(
-                                        img(svg.image.clone())
-                                            .w(px(disp_w))
-                                            .h(px(disp_h))
-                                            .object_fit(ObjectFit::Contain),
-                                    )
-                                    .into_any_element()
-                            }
+                            Some(Ok(svg)) => div()
+                                .w_full()
+                                .rounded(px(10.0))
+                                .border_1()
+                                .border_color(pal.border)
+                                .overflow_hidden()
+                                .child(render_zoomable_svg_canvas(
+                                    svg_diag_id,
+                                    svg.clone(),
+                                    svg_state,
+                                    svg_dragging,
+                                    fallback_vw,
+                                    false,
+                                    pal,
+                                    scale,
+                                    cx,
+                                ))
+                                .into_any_element(),
                             Some(Err(err)) => div()
                                 .p_4()
                                 .rounded(px(8.0))

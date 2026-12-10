@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveText, ObjectFit, SharedString, StyledText, div,
     img, prelude::*, px, relative,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::file_tree::{FileKind, FileTree, classify_path};
@@ -14,6 +14,10 @@ use crate::mermaid::render_mermaid;
 use crate::svg_render::{render_svg_bytes, render_svg_file};
 use crate::theme::{CalloutColors, ThemePalette, TypeScale};
 use crate::ui::ViewerView;
+use crate::ui::diagram::{
+    DiagramViewportState, render_zoom_controls, render_zoomable_svg_canvas,
+    resolve_effective_viewport,
+};
 
 pub struct RenderCtx<'a> {
     pub pal: &'a ThemePalette,
@@ -26,6 +30,8 @@ pub struct RenderCtx<'a> {
     pub file_tree: &'a FileTree,
     pub active_file: Option<&'a Path>,
     pub toggled_blocks: &'a HashSet<String>,
+    pub diagram_states: &'a HashMap<String, DiagramViewportState>,
+    pub active_drag_id: Option<&'a str>,
     pub copied_block_id: Option<&'a str>,
     pub visited_embeds: &'a HashSet<PathBuf>,
 }
@@ -686,6 +692,7 @@ fn render_mermaid_block(
     let pal = ctx.pal;
     let sc = ctx.scale;
     let source_toggle_key = format!("mermaid-src-{id_prefix}");
+    let diagram_id = format!("mermaid-{id_prefix}");
     let show_source = ctx.toggled_blocks.contains(&source_toggle_key);
     let rendered = render_mermaid(code, pal.mode);
     let badge = rendered
@@ -694,6 +701,30 @@ fn render_mermaid_block(
         .unwrap_or_else(|_| crate::mermaid::detect_diagram_label(code));
 
     let toggle_key_clone = source_toggle_key.clone();
+    let fallback_vw = (ctx.max_media_width - 2.0).max(320.0);
+    let state = ctx.diagram_states.get(&diagram_id);
+    let is_dragging = ctx.active_drag_id == Some(diagram_id.as_str());
+
+    let zoom_controls: Option<AnyElement> = if !show_source {
+        rendered.as_ref().ok().map(|mmd| {
+            let dw = mmd.graphic.logical_width;
+            let dh = mmd.graphic.logical_height;
+            let eff = resolve_effective_viewport(state, dw, dh, fallback_vw);
+            render_zoom_controls(
+                &diagram_id,
+                dw,
+                dh,
+                fallback_vw,
+                eff,
+                state.is_some_and(|s| s.expanded),
+                pal,
+                sc,
+                cx,
+            )
+        })
+    } else {
+        None
+    };
 
     div()
         .flex()
@@ -711,6 +742,8 @@ fn render_mermaid_block(
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .flex_wrap()
+                .gap_2()
                 .px_4()
                 .py(px(7.0))
                 .bg(pal.surface_code_header)
@@ -744,21 +777,29 @@ fn render_mermaid_block(
                 )
                 .child(
                     div()
-                        .id(SharedString::from(format!("mermaid-toggle-{id_prefix}")))
-                        .cursor_pointer()
-                        .px(px(9.0))
-                        .py(px(3.0))
-                        .rounded(px(5.0))
-                        .border_1()
-                        .border_color(pal.border)
-                        .bg(pal.surface_card)
-                        .hover(|s| s.bg(pal.surface_hover))
-                        .text_size(px((sc.sm - 1.5).max(12.0)))
-                        .text_color(pal.text_secondary)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_block_key(toggle_key_clone.clone(), cx);
-                        }))
-                        .child(if show_source { "Diagram" } else { "Source" }),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .when_some(zoom_controls, |el, ctrl| el.child(ctrl))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("mermaid-toggle-{id_prefix}")))
+                                .cursor_pointer()
+                                .px(px(9.0))
+                                .py(px(3.0))
+                                .rounded(px(5.0))
+                                .border_1()
+                                .border_color(pal.border)
+                                .bg(pal.surface_card)
+                                .hover(|s| s.bg(pal.surface_hover))
+                                .text_size(px((sc.sm - 1.5).max(11.5)))
+                                .text_color(pal.text_secondary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_block_key(toggle_key_clone.clone(), cx);
+                                }))
+                                .child(if show_source { "Diagram" } else { "Source" }),
+                        ),
                 ),
         )
         .child(if show_source {
@@ -773,26 +814,17 @@ fn render_mermaid_block(
             )
         } else {
             match rendered {
-                Ok(mmd) => {
-                    let max_w = (ctx.max_media_width - 36.0).max(240.0);
-                    let w = mmd.graphic.logical_width.min(max_w);
-                    let h = mmd.graphic.logical_height * (w / mmd.graphic.logical_width.max(1.0));
-                    div()
-                        .id(SharedString::from(format!("mermaid-scroll-{id_prefix}")))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w_full()
-                        .p_4()
-                        .overflow_x_scroll()
-                        .child(
-                            img(mmd.graphic.image.clone())
-                                .w(px(w))
-                                .h(px(h))
-                                .object_fit(ObjectFit::Contain),
-                        )
-                        .into_any_element()
-                }
+                Ok(mmd) => render_zoomable_svg_canvas(
+                    &diagram_id,
+                    mmd.graphic.clone(),
+                    state,
+                    is_dragging,
+                    fallback_vw,
+                    true,
+                    pal,
+                    sc,
+                    cx,
+                ),
                 Err(err) => div()
                     .flex()
                     .flex_col()

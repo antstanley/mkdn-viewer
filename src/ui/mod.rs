@@ -1,11 +1,13 @@
 pub mod blocks;
 pub mod content;
+pub mod diagram;
 pub mod sidebar;
 pub mod toolbar;
 
 use gpui::{
-    App, ClipboardItem, Context, ExternalPaths, FocusHandle, Focusable, PathPromptOptions,
-    ScrollHandle, Window, WindowAppearance, actions, div, font, point, prelude::*, px,
+    App, Bounds, ClipboardItem, Context, ExternalPaths, FocusHandle, Focusable, MouseButton,
+    MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, ScrollHandle, Window,
+    WindowAppearance, actions, div, font, point, prelude::*, px,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -14,10 +16,14 @@ use std::time::{Duration, Instant};
 
 use crate::cli::{CliArgs, ThemeArg};
 use crate::file_tree::{FileKind, FileTree, classify_path};
-use crate::markdown::{ParsedDocument, parse_markdown};
 use crate::markdown::inline::LinkTarget;
+use crate::markdown::{ParsedDocument, parse_markdown};
 use crate::svg_render::{RenderedSvg, render_svg_file};
 use crate::theme::{ContentWidth, ThemeMode, palette};
+use crate::ui::diagram::{
+    ActiveDiagramDrag, DiagramViewportState, MAX_ZOOM, MIN_ZOOM, clamp_pan, compute_fit_zoom,
+    compute_initial_layout, resolve_effective_viewport,
+};
 use crate::watcher::FileWatcher;
 
 actions!(
@@ -83,6 +89,10 @@ pub struct ViewerView {
     pub frontmatter_expanded: bool,
     /// Tracks toggled interactive blocks (foldable callouts, `<details>`, Mermaid/SVG source toggles).
     pub toggled_blocks: HashSet<String>,
+    /// Per-diagram zoom/pan/expand state keyed by block ID (cleared on file switch).
+    pub diagram_states: HashMap<String, DiagramViewportState>,
+    /// Active mouse-pan drag on a Mermaid or SVG viewport canvas.
+    pub active_diagram_drag: Option<ActiveDiagramDrag>,
     /// Tracks the last copied code block ID and timestamp for brief "Copied ✓" feedback.
     pub copied_block: Option<(String, Instant)>,
     /// Optional transient status message (e.g. broken wikilink or reload feedback).
@@ -139,6 +149,8 @@ impl ViewerView {
             document: ActiveDocument::Empty,
             frontmatter_expanded: true,
             toggled_blocks: HashSet::new(),
+            diagram_states: HashMap::new(),
+            active_diagram_drag: None,
             copied_block: None,
             status_toast: None,
             sidebar_scroll: ScrollHandle::new(),
@@ -272,6 +284,8 @@ impl ViewerView {
 
         self.active_file = Some(canonical.clone());
         self.toggled_blocks.clear();
+        self.diagram_states.clear();
+        self.active_diagram_drag = None;
         self.load_file_contents(&canonical, true);
         self.watcher = FileWatcher::new(&self.file_tree.root, Some(&canonical));
         self.update_window_title(window);
@@ -456,6 +470,224 @@ impl ViewerView {
         cx.notify();
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn diagram_mouse_down(
+        &mut self,
+        diagram_id: &str,
+        event: &MouseDownEvent,
+        bounds: Bounds<Pixels>,
+        dw: f32,
+        dh: f32,
+        fallback_vw: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.diagram_states.entry(diagram_id.to_string()).or_default();
+        if f32::from(bounds.size.width) > 10.0 {
+            state.last_bounds.set(bounds);
+        }
+        let eff = resolve_effective_viewport(Some(state), dw, dh, fallback_vw);
+
+        // Double-click toggles between 100% (anchored on clicked point) and Fit
+        if event.click_count == 2 {
+            self.active_diagram_drag = None;
+            let anchor = Point {
+                x: f32::from(event.position.x - bounds.origin.x),
+                y: f32::from(event.position.y - bounds.origin.y),
+            };
+            if (eff.zoom - 1.0).abs() > 0.08 {
+                let target_zoom = 1.0;
+                let world_x = (anchor.x - eff.pan.x) / eff.zoom;
+                let world_y = (anchor.y - eff.pan.y) / eff.zoom;
+                let new_pan = Point {
+                    x: anchor.x - world_x * target_zoom,
+                    y: anchor.y - world_y * target_zoom,
+                };
+                state.zoom = Some(target_zoom);
+                state.pan = clamp_pan(new_pan, dw, dh, target_zoom, eff.viewport_w, eff.viewport_h);
+                state.user_controlled = true;
+            } else if eff.fit_zoom < 0.95 {
+                let target_zoom = eff.fit_zoom;
+                state.zoom = Some(target_zoom);
+                state.pan = Point {
+                    x: (eff.viewport_w - dw * target_zoom) * 0.5,
+                    y: (eff.viewport_h - dh * target_zoom) * 0.5,
+                };
+                state.user_controlled = true;
+            } else {
+                // Small diagram already at 100%: double-click zooms in to 175% at cursor
+                let target_zoom = 1.75;
+                let world_x = (anchor.x - eff.pan.x) / eff.zoom;
+                let world_y = (anchor.y - eff.pan.y) / eff.zoom;
+                let new_pan = Point {
+                    x: anchor.x - world_x * target_zoom,
+                    y: anchor.y - world_y * target_zoom,
+                };
+                state.zoom = Some(target_zoom);
+                state.pan = clamp_pan(new_pan, dw, dh, target_zoom, eff.viewport_w, eff.viewport_h);
+                state.user_controlled = true;
+            }
+            cx.notify();
+            return;
+        }
+
+        state.zoom = Some(eff.zoom);
+        state.pan = eff.pan;
+        state.user_controlled = true;
+        self.active_diagram_drag = Some(ActiveDiagramDrag {
+            diagram_id: diagram_id.to_string(),
+            start_mouse: event.position,
+            start_pan: eff.pan,
+            diagram_w: dw,
+            diagram_h: dh,
+            viewport_w: eff.viewport_w,
+            viewport_h: eff.viewport_h,
+            zoom: eff.zoom,
+        });
+        cx.notify();
+    }
+
+    pub fn diagram_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(drag) = self.active_diagram_drag.clone() else {
+            return;
+        };
+        if !event.dragging() {
+            self.active_diagram_drag = None;
+            cx.notify();
+            return;
+        }
+        let dx = f32::from(event.position.x - drag.start_mouse.x);
+        let dy = f32::from(event.position.y - drag.start_mouse.y);
+        let next_pan = clamp_pan(
+            Point {
+                x: drag.start_pan.x + dx,
+                y: drag.start_pan.y + dy,
+            },
+            drag.diagram_w,
+            drag.diagram_h,
+            drag.zoom,
+            drag.viewport_w,
+            drag.viewport_h,
+        );
+        if let Some(state) = self.diagram_states.get_mut(&drag.diagram_id) {
+            state.pan = next_pan;
+            state.user_controlled = true;
+        }
+        cx.notify();
+    }
+
+    pub fn diagram_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.active_diagram_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn diagram_zoom_by(
+        &mut self,
+        diagram_id: &str,
+        factor: f32,
+        anchor_local: Option<Point<f32>>,
+        measured_bounds: Option<Bounds<Pixels>>,
+        dw: f32,
+        dh: f32,
+        fallback_vw: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.diagram_states.entry(diagram_id.to_string()).or_default();
+        if let Some(bounds) = measured_bounds {
+            if f32::from(bounds.size.width) > 10.0 {
+                state.last_bounds.set(bounds);
+            }
+        }
+        let eff = resolve_effective_viewport(Some(state), dw, dh, fallback_vw);
+        let new_zoom = (eff.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        if (new_zoom - eff.zoom).abs() < 0.0005 {
+            return;
+        }
+
+        let anchor = anchor_local.unwrap_or(Point {
+            x: eff.viewport_w * 0.5,
+            y: eff.viewport_h * 0.5,
+        });
+        let world_x = (anchor.x - eff.pan.x) / eff.zoom;
+        let world_y = (anchor.y - eff.pan.y) / eff.zoom;
+        let raw_pan = Point {
+            x: anchor.x - world_x * new_zoom,
+            y: anchor.y - world_y * new_zoom,
+        };
+
+        state.zoom = Some(new_zoom);
+        state.user_controlled = true;
+        let next_eff = resolve_effective_viewport(Some(state), dw, dh, fallback_vw);
+        state.pan = clamp_pan(raw_pan, dw, dh, new_zoom, next_eff.viewport_w, next_eff.viewport_h);
+        cx.notify();
+    }
+
+    pub fn diagram_reset_100(
+        &mut self,
+        diagram_id: &str,
+        dw: f32,
+        dh: f32,
+        fallback_vw: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.diagram_states.entry(diagram_id.to_string()).or_default();
+        let eff = resolve_effective_viewport(Some(state), dw, dh, fallback_vw);
+        let target_zoom = 1.0;
+        let pan = if dw <= eff.viewport_w && dh <= eff.viewport_h {
+            Point {
+                x: (eff.viewport_w - dw) * 0.5,
+                y: (eff.viewport_h - dh) * 0.5,
+            }
+        } else {
+            let cx_world = (eff.viewport_w * 0.5 - eff.pan.x) / eff.zoom;
+            let cy_world = (eff.viewport_h * 0.5 - eff.pan.y) / eff.zoom;
+            clamp_pan(
+                Point {
+                    x: eff.viewport_w * 0.5 - cx_world * target_zoom,
+                    y: eff.viewport_h * 0.5 - cy_world * target_zoom,
+                },
+                dw,
+                dh,
+                target_zoom,
+                eff.viewport_w,
+                eff.viewport_h,
+            )
+        };
+        state.zoom = Some(target_zoom);
+        state.pan = pan;
+        state.user_controlled = true;
+        cx.notify();
+    }
+
+    pub fn diagram_fit(
+        &mut self,
+        diagram_id: &str,
+        dw: f32,
+        dh: f32,
+        fallback_vw: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.diagram_states.entry(diagram_id.to_string()).or_default();
+        let eff = resolve_effective_viewport(Some(state), dw, dh, fallback_vw);
+        let (_, base_vh, _) = compute_initial_layout(dw, dh, eff.viewport_w, state.expanded);
+        let vh = if state.expanded { eff.viewport_h } else { base_vh };
+        let fit_z = compute_fit_zoom(dw, dh, eff.viewport_w, vh);
+        state.zoom = Some(fit_z);
+        state.pan = Point {
+            x: (eff.viewport_w - dw * fit_z) * 0.5,
+            y: (vh - dh * fit_z) * 0.5,
+        };
+        state.user_controlled = true;
+        cx.notify();
+    }
+
+    pub fn diagram_toggle_expand(&mut self, diagram_id: &str, cx: &mut Context<Self>) {
+        let state = self.diagram_states.entry(diagram_id.to_string()).or_default();
+        state.expanded = !state.expanded;
+        cx.notify();
+    }
+
     pub fn set_toast(&mut self, msg: String, cx: &mut Context<Self>) {
         self.status_toast = Some((msg, Instant::now()));
         cx.notify();
@@ -587,11 +819,24 @@ impl Render for ViewerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = palette(self.theme_mode);
         let max_width_px = self.max_content_width_px(window, &pal);
+        let available_pane_px = (f32::from(window.viewport_size().width)
+            - if self.sidebar_open { 260.0 } else { 0.0 }
+            - 80.0)
+            .max(320.0);
 
         div()
             .id("mkdn-viewer-root")
             .key_context("MkdnViewer")
             .track_focus(&self.focus_handle)
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.diagram_mouse_move(event, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.diagram_mouse_up(cx);
+                }),
+            )
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_theme))
             .on_action(cx.listener(Self::on_set_width_narrow))
@@ -635,6 +880,7 @@ impl Render for ViewerView {
                         self,
                         &pal,
                         max_width_px,
+                        available_pane_px,
                         cx,
                     )),
             )

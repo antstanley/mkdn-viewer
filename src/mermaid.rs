@@ -1,8 +1,8 @@
 use anyhow::{Result, anyhow};
 use merman::svg::{
     DeterministicTextMeasurer, HostMeasurementResult, HostTextMeasurement,
-    HostTextMeasurementRequest, HostTextMeasurer, MeasurementProfileId, TextMeasurementPhase,
-    TextMeasurementPolicy, TextMeasurementProfileIdentity, TextMeasurementResultKind, TextMeasurer,
+    HostTextMeasurementRequest, HostTextMeasurer, MeasurementProfileId, TextMeasurementOperation,
+    TextMeasurementPhase, TextMeasurementPolicy, TextMeasurementProfileIdentity, TextMeasurer,
 };
 use merman::theme::{Appearance, BuiltinPreset, Color, ThemeDocument, ThemeSelection};
 use merman::{OperationControl, RenderOutput, RenderRequest, Renderer};
@@ -15,12 +15,12 @@ use crate::svg_render::{RenderedSvg, render_svg_bytes};
 use crate::theme::ThemeMode;
 
 /// Bespoke Merman Theme v2 document matching our Paper & Pencil HB2 (Light)
-/// and Blackboard & Chalk (Dark) aesthetics with hand-drawn sketch connectors.
+/// and Blackboard & Chalk (Dark) aesthetics with crisp, high-legibility SF Pro typography.
 const PAPER_CHALK_THEME_JSON: &str = r##"{
   "schema_version": 2,
   "id": "mkdn-paper-chalk",
   "name": "Paper & Chalkboard",
-  "description": "Warm rag paper with HB2 graphite pencil in light mode and classroom slate blackboard with pastel chalk in dark mode.",
+  "description": "Warm rag paper with crisp HB2 graphite ink in light mode and dark slate blackboard with high-contrast chalk in dark mode.",
   "category": "art",
   "default_appearance": "light",
   "typography": {
@@ -45,16 +45,16 @@ const PAPER_CHALK_THEME_JSON: &str = r##"{
     "body_family": "sans",
     "title_family": "sans",
     "code_family": "mono",
-    "base_size_px": 14.0,
+    "base_size_px": 16.0,
     "title_weight": 700,
-    "label_weight": 500
+    "label_weight": 600
   },
   "form": {
     "density": "airy",
     "radius": 10,
     "container_radius": 14,
-    "stroke_width": 1.6,
-    "connector_width": 1.65,
+    "stroke_width": 1.75,
+    "connector_width": 1.8,
     "edge_style": "sketch",
     "marker_style": "open",
     "edge_label_bg": "pill",
@@ -70,28 +70,28 @@ const PAPER_CHALK_THEME_JSON: &str = r##"{
     "light": {
       "seed": {
         "canvas": "#FAF7F0",
-        "surface": "#F6F2E8",
-        "ink": "#3B3A36",
-        "accent": "#2A5B7C",
-        "callout": "#F6EEDD"
+        "surface": "#F3EEE2",
+        "ink": "#252420",
+        "accent": "#1F5478",
+        "callout": "#F6ECCF"
       },
       "roles": {
-        "surface.container": "#EFEAD9",
-        "surface.emphasis": "#E7EFF4",
-        "stroke.border": "#57544D",
-        "stroke.connector": "#3B3A36",
-        "stroke.guide": "#D2C9B6",
-        "text.muted": "#6E6A60",
-        "text.callout": "#7A5312"
+        "surface.container": "#ECE6D5",
+        "surface.emphasis": "#E2EDF4",
+        "stroke.border": "#48453E",
+        "stroke.connector": "#2B2A26",
+        "stroke.guide": "#C4BA9F",
+        "text.muted": "#524E46",
+        "text.callout": "#5A3A09"
       },
       "canvas": {
         "textures": [
           {
             "kind": "dots",
-            "step_px": 20,
-            "radius_px": 0.85,
+            "step_px": 22,
+            "radius_px": 0.75,
             "color": "#B8B09E",
-            "opacity": 0.32
+            "opacity": 0.22
           }
         ]
       },
@@ -99,63 +99,63 @@ const PAPER_CHALK_THEME_JSON: &str = r##"{
         "kind": "layered_stack",
         "layers": [
           {
-            "dx": 2.5,
-            "dy": 2.5,
+            "dx": 2.0,
+            "dy": 2.0,
             "blur": 0,
             "color": "#D4CCBA",
-            "opacity": 0.8
+            "opacity": 0.7
           }
         ]
       },
       "data": {
         "ink": [
-          "#2A5B7C",
-          "#8B5A1B",
-          "#366B4C",
-          "#943D36",
-          "#634A75",
-          "#4A4842",
-          "#286B78",
-          "#7E5B24"
+          "#1F5478",
+          "#825114",
+          "#2C6242",
+          "#8E342D",
+          "#5A416D",
+          "#3B3934",
+          "#1F6270",
+          "#74511D"
         ],
         "fill": [
-          "#D4E4EE",
-          "#F4E3B4",
-          "#D1E6D6",
-          "#F0D2CE",
-          "#E3D8EC",
-          "#E6E0D1",
-          "#CFE5E8",
-          "#F2DEC2"
+          "#D2E4F0",
+          "#F4E2B0",
+          "#CDE6D3",
+          "#F0CFCB",
+          "#E1D5EB",
+          "#E4DEC8",
+          "#CBE4E8",
+          "#F2DCBE"
         ],
-        "fill_ink": "#2B2A26"
+        "fill_ink": "#201F1C"
       }
     },
     "dark": {
       "seed": {
-        "canvas": "#212A25",
-        "surface": "#27322C",
-        "ink": "#E7EAE3",
-        "accent": "#8ECAE6",
-        "callout": "#2D2A1D"
+        "canvas": "#1B231F",
+        "surface": "#27352E",
+        "ink": "#F4F7F0",
+        "accent": "#95D4F0",
+        "callout": "#3C351E"
       },
       "roles": {
-        "surface.container": "#19201C",
-        "surface.emphasis": "#23343A",
-        "stroke.border": "#9AA89F",
-        "stroke.connector": "#CFD6CE",
-        "stroke.guide": "#334139",
-        "text.muted": "#9AA69D",
-        "text.callout": "#F6DE99"
+        "surface.container": "#151C18",
+        "surface.emphasis": "#223A44",
+        "stroke.border": "#A5B8AC",
+        "stroke.connector": "#DFE6DE",
+        "stroke.guide": "#45594E",
+        "text.muted": "#C5D0C8",
+        "text.callout": "#FDE9A6"
       },
       "canvas": {
         "textures": [
           {
             "kind": "dots",
-            "step_px": 20,
-            "radius_px": 0.85,
+            "step_px": 22,
+            "radius_px": 0.75,
             "color": "#5C6D63",
-            "opacity": 0.28
+            "opacity": 0.18
           }
         ]
       },
@@ -163,36 +163,36 @@ const PAPER_CHALK_THEME_JSON: &str = r##"{
         "kind": "layered_stack",
         "layers": [
           {
-            "dx": 2.5,
-            "dy": 2.5,
+            "dx": 2.0,
+            "dy": 2.0,
             "blur": 0,
-            "color": "#0D120F",
-            "opacity": 0.78
+            "color": "#0B100D",
+            "opacity": 0.75
           }
         ]
       },
       "data": {
         "ink": [
-          "#8ECAE6",
-          "#F2D27A",
-          "#95D5A6",
-          "#F09B93",
-          "#C7AEE8",
-          "#D0D8D1",
-          "#7AD2D6",
-          "#F2BE91"
+          "#95D4F0",
+          "#F7D882",
+          "#9DE0AF",
+          "#F5A49C",
+          "#D1B8F2",
+          "#DCE3DC",
+          "#82DBE0",
+          "#F7C699"
         ],
         "fill": [
-          "#223A46",
-          "#483F22",
-          "#213B2B",
-          "#472626",
-          "#362A47",
-          "#2E3A33",
-          "#203C3E",
-          "#473423"
+          "#213C4A",
+          "#4E4322",
+          "#203E2C",
+          "#4D2727",
+          "#3A2C4D",
+          "#303E36",
+          "#1F4042",
+          "#4D3724"
         ],
-        "fill_ink": "#F2F5EE"
+        "fill_ink": "#F7FAF3"
       }
     }
   }
@@ -211,22 +211,33 @@ static DARK_RENDERER: OnceLock<Renderer> = OnceLock::new();
 static MERMAID_CACHE: OnceLock<Mutex<HashMap<u64, Result<Arc<RenderedMermaid>, String>>>> =
     OnceLock::new();
 
-/// Scales deterministic width estimates slightly upward so hand-lettered fonts
-/// (`Shantell Sans Normal` and `Chalkboard SE`) sit comfortably inside nodes and edge-label pills.
-struct HandcraftedTextMeasurer {
+/// Operation-aware width measurer calibrated for SF Pro Semibold (`System Font` @ weight 600).
+///
+/// Scales ONLY horizontal width measurements so labels never overflow actor boxes, note boxes,
+/// or edge-label pills, while declining vertical height / y-offset operations (`Ok(None)`) so
+/// Merman's built-in deterministic measurer computes exact proportional box heights.
+struct SfProTextMeasurer {
     width_scale: f64,
 }
 
-impl HostTextMeasurer for HandcraftedTextMeasurer {
+impl HostTextMeasurer for SfProTextMeasurer {
     fn measure(&self, req: HostTextMeasurementRequest<'_>) -> HostMeasurementResult {
         let base = DeterministicTextMeasurer::default();
         let scale = self.width_scale;
-        match req.operation.required_result_kind() {
-            TextMeasurementResultKind::Length => {
+        match req.operation {
+            TextMeasurementOperation::ComputedLength
+            | TextMeasurementOperation::SimpleBBoxWidth
+            | TextMeasurementOperation::RawBBoxWidth
+            | TextMeasurementOperation::TspanBBoxWidth
+            | TextMeasurementOperation::WrapProbeBBoxWidth
+            | TextMeasurementOperation::BoundingClientRectWidth
+            | TextMeasurementOperation::CanvasMeasureTextWidth => {
                 let m = base.measure(req.text, req.style);
                 Ok(Some(HostTextMeasurement::Length(m.width * scale)))
             }
-            TextMeasurementResultKind::Metrics => {
+            TextMeasurementOperation::Measure
+            | TextMeasurementOperation::Wrapped
+            | TextMeasurementOperation::MermaidCalculateTextDimensions => {
                 let mut m = base.measure_wrapped(
                     req.text,
                     req.style,
@@ -236,7 +247,7 @@ impl HostTextMeasurer for HandcraftedTextMeasurer {
                 m.width *= scale;
                 Ok(Some(HostTextMeasurement::Metrics(m)))
             }
-            TextMeasurementResultKind::WrappedWithRawWidth => {
+            TextMeasurementOperation::WrappedWithRawWidth => {
                 let raw = base.measure(req.text, req.style).width * scale;
                 let mut m = base.measure_wrapped(
                     req.text,
@@ -250,7 +261,20 @@ impl HostTextMeasurer for HandcraftedTextMeasurer {
                     raw_width: Some(raw),
                 }))
             }
-            TextMeasurementResultKind::HorizontalExtents => Ok(None),
+            // Delegate vertical heights, baseline y-offsets, and horizontal overhang extents
+            // directly to Merman's built-in deterministic fallback.
+            TextMeasurementOperation::TspanBBoxHeight
+            | TextMeasurementOperation::SimpleBBoxHeight
+            | TextMeasurementOperation::RawBBoxHeight
+            | TextMeasurementOperation::HtmlLineHeight
+            | TextMeasurementOperation::CreateTextBBoxYOffset
+            | TextMeasurementOperation::CreateTextMiddleBBoxYOffset
+            | TextMeasurementOperation::RawBBoxYOffset
+            | TextMeasurementOperation::RawMiddleBBoxYOffset
+            | TextMeasurementOperation::RawHangingBBoxYOffset
+            | TextMeasurementOperation::BBoxX
+            | TextMeasurementOperation::BBoxXWithAsciiOverhang
+            | TextMeasurementOperation::TitleBBoxX => Ok(None),
         }
     }
 }
@@ -262,7 +286,7 @@ fn build_renderer(mode: ThemeMode) -> Renderer {
     };
     let bg = match mode {
         ThemeMode::Light => Color::rgba(0xFA, 0xF7, 0xF0, 0xFF),
-        ThemeMode::Dark => Color::rgba(0x21, 0x2A, 0x25, 0xFF),
+        ThemeMode::Dark => Color::rgba(0x1B, 0x23, 0x1F, 0xFF),
     };
 
     let theme_selection = serde_json::from_str::<ThemeDocument>(PAPER_CHALK_THEME_JSON)
@@ -275,10 +299,9 @@ fn build_renderer(mode: ThemeMode) -> Renderer {
         .with_native_theme(theme_selection)
         .with_background(bg);
 
-    if let Ok(profile_id) = MeasurementProfileId::new("mkdn-sfpro") {
-        if let Ok(identity) = TextMeasurementProfileIdentity::new(profile_id, "1") {
-            // 1.18x width factor gives SF Pro edge-label pills clean breathing room
-            let measurer = Arc::new(HandcraftedTextMeasurer { width_scale: 1.18 });
+    if let Ok(profile_id) = MeasurementProfileId::new("mkdn-sfpro-semibold") {
+        if let Ok(identity) = TextMeasurementProfileIdentity::new(profile_id, "2") {
+            let measurer = Arc::new(SfProTextMeasurer { width_scale: 1.24 });
             let policy =
                 TextMeasurementPolicy::host_display(identity, measurer, TextMeasurementPhase::ALL);
             builder = builder.with_text_measurement_policy(policy);
@@ -428,5 +451,31 @@ mod tests {
                 assert!(rendered.graphic.logical_height > 10.0);
             }
         }
+    }
+
+    #[test]
+    fn sequence_diagram_notes_keep_compact_proportional_height() {
+        let seq = r#"sequenceDiagram
+    participant Client as Client Browser
+    participant Edge as CloudFront Edge
+    participant Auth as Auth Service
+    participant Store as Object Store
+    Note over Client,Edge: Long single-line note spanning multiple participants to verify note height stays proportional
+    Client->>Edge: GET /api/v1/session
+    Edge->>Auth: Validate bearer JWT token
+    Note right of Auth: Token signature verified against cached JWKS keyset
+    Auth-->>Edge: 200 OK (claims)
+    Edge->>Store: Fetch encrypted object
+    Store-->>Client: Stream response payload"#;
+
+        let rendered = render_mermaid(seq, ThemeMode::Dark).expect("sequence diagram");
+        // Previously a text-measurer bug returned text width for vertical height queries,
+        // inflating this 6-step diagram past 1800px tall. Proper layout stays well under 900px.
+        assert!(
+            rendered.graphic.logical_height < 900.0,
+            "unexpectedly inflated sequence height: {} x {}",
+            rendered.graphic.logical_width,
+            rendered.graphic.logical_height
+        );
     }
 }

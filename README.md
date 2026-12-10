@@ -22,10 +22,11 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
   - **Frontmatter**: Full **YAML** (`---`), **TOML** (`+++`), and **JSON** frontmatter rendered as a collapsible Obsidian-style **Properties** card with tag pills and typed values.
 - **Syntax-Highlighted Code Blocks**
   - Powered by `syntect` + `two-face` (150+ languages) with harmonized Paper/Pencil and Blackboard/Chalk palettes, line numbers, horizontal scrolling, and one-click **Copy**.
-- **Native Pure-Rust Mermaid Diagrams**
-  - Powered by `merman` (35 diagram families: Flowcharts, Sequence, Class, State, ER, Gantt, Pie, GitGraph, Mindmap, Timeline, Quadrant, XYChart, Sankey, C4, Architecture, etc.) with a custom hand-drawn **Paper & Chalkboard** sketch theme and a **Diagram / Source** toggle. Zero browser or Node.js runtime required.
+- **Native Pure-Rust Mermaid Diagrams (Interactive Zoom & Pan)**
+  - Powered by `merman` (35 diagram families: Flowcharts, Sequence, Class, State, ER, Gantt, Pie, GitGraph, Mindmap, Timeline, Quadrant, XYChart, Sankey, C4, Architecture, etc.) with a crisp high-contrast **Paper & Chalkboard** SF Pro theme and a **Diagram / Source** toggle. Zero browser or Node.js runtime required.
+  - **Interactive Zoom & Pan**: Click-and-drag to pan in 2D, pinch on the trackpad or hold `⌘+Scroll` to zoom (`10%–400%`) centered on the cursor, double-click to toggle **100% ↔ Fit**, or use the header `− / 100% / +`, **Fit**, and **Expand** controls. Diagrams stay vector-sharp at any magnification via Retina tile rasterization directly from `usvg::Tree`.
 - **Full SVG Vector Rendering**
-  - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.
+  - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation and interactive zoom & pan for standalone `.svg` files. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.
 - **macOS Native & CLI Ready**
   - Launch directly from the terminal (`mkdn-viewer README.md`, `mkdn-viewer ./docs`), drag-and-drop files onto the window, or bundle as `MkdnViewer.app` and associate as macOS's default Markdown viewer for Finder double-clicks and "Open With".
 
