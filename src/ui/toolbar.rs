@@ -35,7 +35,6 @@ pub fn render_toolbar(
     let sidebar_open = view.sidebar_open;
     let active_width = view.content_width;
     let theme_mode = view.theme_mode;
-    let font_style = view.font_style;
 
     div()
         .id("top-toolbar")
@@ -178,25 +177,6 @@ pub fn render_toolbar(
                                     format!("{}ch", w.short_label())
                                 })
                         })),
-                )
-                // Font mode toggle (Pencil HB2 / Chalk vs Editorial)
-                .child(
-                    div()
-                        .id("btn-font-style")
-                        .cursor_pointer()
-                        .px_2()
-                        .py(px(4.0))
-                        .rounded(px(5.0))
-                        .border_1()
-                        .border_color(pal.border)
-                        .bg(pal.surface_card)
-                        .hover(|s| s.bg(pal.surface_hover))
-                        .text_color(pal.text_secondary)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.font_style = this.font_style.toggle();
-                            cx.notify();
-                        }))
-                        .child(format!("Aa {}", font_style.label(theme_mode))),
                 )
                 // Theme mode toggle (Paper & HB2 <-> Blackboard & Chalk)
                 .child(

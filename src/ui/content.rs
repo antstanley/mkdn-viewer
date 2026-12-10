@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::frontmatter::{Frontmatter, PropertyValue};
-use crate::theme::ThemePalette;
+use crate::theme::{ThemePalette, TypeScale};
 use crate::ui::blocks::{RenderCtx, render_block, render_code_block_element, render_footnotes};
 use crate::ui::{ActiveDocument, ViewerView};
 
@@ -13,6 +13,8 @@ pub fn render_content_pane(
     max_width_px: Option<f32>,
     cx: &mut Context<ViewerView>,
 ) -> impl IntoElement {
+    let scale = TypeScale::from_base(view.font_size);
+
     let wrap_centered = |child: gpui::AnyElement| -> gpui::AnyElement {
         let mut slot = div().flex().flex_col().w_full().min_w(px(0.0));
         if let Some(max_w) = max_width_px {
@@ -31,7 +33,16 @@ pub fn render_content_pane(
             // 1. Frontmatter properties card (index 0 when present — matches heading_indices offset)
             if let Some(ref fm) = parsed.frontmatter {
                 scroll_children.push(wrap_centered(
-                    render_frontmatter_card(fm, view.frontmatter_expanded, pal, cx)
+                    div()
+                        .w_full()
+                        .mb(px(scale.base * 1.4))
+                        .child(render_frontmatter_card(
+                            fm,
+                            view.frontmatter_expanded,
+                            pal,
+                            scale,
+                            cx,
+                        ))
                         .into_any_element(),
                 ));
             }
@@ -39,7 +50,8 @@ pub fn render_content_pane(
             // 2. Document blocks as direct scroll children so `#anchor` jumps hit exact block indices!
             let rctx = RenderCtx {
                 pal,
-                font_size: view.font_size,
+                scale,
+                nested: false,
                 max_media_width: max_width_px.unwrap_or(1120.0),
                 base_dir: base_dir.as_deref(),
                 file_tree: &view.file_tree,
@@ -51,7 +63,8 @@ pub fn render_content_pane(
 
             for (idx, block) in parsed.blocks.iter().enumerate() {
                 let id_prefix = format!("b{idx}");
-                let block_el = render_block(block, &id_prefix, &rctx, cx);
+                let is_first = idx == 0;
+                let block_el = render_block(block, &id_prefix, is_first, false, &rctx, cx);
                 scroll_children.push(wrap_centered(block_el));
             }
 
@@ -65,7 +78,7 @@ pub fn render_content_pane(
             }
 
             // Comfortable bottom breathing room
-            scroll_children.push(div().h(px(72.0)).into_any_element());
+            scroll_children.push(div().h(px(80.0)).into_any_element());
         }
         ActiveDocument::Svg {
             path,
@@ -167,7 +180,7 @@ pub fn render_content_pane(
                             Some("xml"),
                             &raw_clone,
                             pal,
-                            view.font_size,
+                            scale,
                             view.copied_block.as_ref().map(|(id, _)| id.as_str()),
                             cx,
                         )
@@ -285,7 +298,7 @@ pub fn render_content_pane(
                         ext.as_deref(),
                         raw,
                         pal,
-                        view.font_size,
+                        scale,
                         view.copied_block.as_ref().map(|(id, _)| id.as_str()),
                         cx,
                     ))
@@ -379,12 +392,11 @@ pub fn render_content_pane(
         .h_full()
         .overflow_y_scroll()
         .bg(pal.canvas_bg)
-        .px(px(36.0))
-        .py(px(28.0))
-        .gap(px(14.0))
+        .px(px(40.0))
+        .py(px(32.0))
         .font_family(pal.prose_font)
-        .text_size(px(view.font_size))
-        .line_height(px(view.font_size * 1.65))
+        .text_size(px(scale.base))
+        .line_height(px(scale.body_lh))
         .text_color(pal.text_primary)
         .children(scroll_children)
 }
@@ -393,6 +405,7 @@ fn render_frontmatter_card(
     fm: &Frontmatter,
     expanded: bool,
     pal: &ThemePalette,
+    scale: TypeScale,
     cx: &mut Context<ViewerView>,
 ) -> impl IntoElement {
     let prop_count = fm.properties.len();
@@ -408,6 +421,8 @@ fn render_frontmatter_card(
         .border_color(pal.border)
         .overflow_hidden()
         .font_family(pal.ui_font)
+        .text_size(px(scale.sm))
+        .line_height(px(scale.sm_lh))
         // Header bar
         .child(
             div()
@@ -417,8 +432,8 @@ fn render_frontmatter_card(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .px_3()
-                .py(px(8.0))
+                .px_4()
+                .py(px(9.0))
                 .bg(pal.surface_code_header)
                 .border_b_1()
                 .border_color(if expanded {
@@ -438,31 +453,29 @@ fn render_frontmatter_card(
                         .gap_2()
                         .child(
                             div()
-                                .text_xs()
                                 .text_color(pal.text_muted)
                                 .child(if expanded { "▾" } else { "▸" }),
                         )
                         .child(
                             div()
-                                .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_heading)
                                 .child("Properties"),
                         )
                         .child(
                             div()
-                                .px(px(5.0))
-                                .py(px(1.0))
+                                .px(px(6.0))
+                                .py(px(1.5))
                                 .rounded(px(4.0))
                                 .bg(pal.bg_tag)
-                                .text_size(px(10.0))
+                                .text_size(px((scale.sm - 2.0).max(11.5)))
                                 .text_color(pal.text_tag)
                                 .child(format_label),
                         ),
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(px((scale.sm - 1.5).max(12.0)))
                         .text_color(pal.text_muted)
                         .child(format!(
                             "{prop_count} {}",
@@ -476,13 +489,12 @@ fn render_frontmatter_card(
                 div()
                     .flex()
                     .flex_col()
-                    .px_3()
-                    .py(px(10.0))
-                    .gap(px(6.0))
+                    .px_4()
+                    .py(px(12.0))
+                    .gap(px(8.0))
                     .when_some(fm.parse_error.as_ref(), |el, err| {
                         el.child(
                             div()
-                                .text_xs()
                                 .text_color(pal.callout_danger.title)
                                 .child(format!("Frontmatter parse warning: {err}")),
                         )
@@ -496,22 +508,26 @@ fn render_frontmatter_card(
                             .flex_row()
                             .items_start()
                             .gap_3()
-                            .text_xs()
                             .child(
                                 div()
-                                    .w(px(120.0))
+                                    .w(px(116.0))
                                     .flex_shrink_0()
                                     .text_color(pal.text_muted)
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(key.clone()),
                             )
-                            .child(render_property_value(val, is_tags, pal))
+                            .child(render_property_value(val, is_tags, pal, scale))
                     })),
             )
         })
 }
 
-fn render_property_value(val: &PropertyValue, as_pills: bool, pal: &ThemePalette) -> gpui::AnyElement {
+fn render_property_value(
+    val: &PropertyValue,
+    as_pills: bool,
+    pal: &ThemePalette,
+    scale: TypeScale,
+) -> gpui::AnyElement {
     match val {
         PropertyValue::String(s) => div()
             .flex_1()
@@ -525,8 +541,8 @@ fn render_property_value(val: &PropertyValue, as_pills: bool, pal: &ThemePalette
             .child(n.clone())
             .into_any_element(),
         PropertyValue::Bool(b) => div()
-            .px(px(6.0))
-            .py(px(1.0))
+            .px(px(7.0))
+            .py(px(1.5))
             .rounded(px(4.0))
             .bg(if *b { pal.callout_tip.bg } else { pal.surface_code })
             .text_color(if *b { pal.callout_tip.title } else { pal.text_muted })
@@ -542,7 +558,7 @@ fn render_property_value(val: &PropertyValue, as_pills: bool, pal: &ThemePalette
             .flex_row()
             .flex_wrap()
             .flex_1()
-            .gap(px(5.0))
+            .gap(px(6.0))
             .children(items.iter().map(|item| {
                 let text = if as_pills && !item.starts_with('#') {
                     format!("#{item}")
@@ -550,13 +566,13 @@ fn render_property_value(val: &PropertyValue, as_pills: bool, pal: &ThemePalette
                     item.clone()
                 };
                 div()
-                    .px(px(7.0))
-                    .py(px(1.5))
+                    .px(px(8.0))
+                    .py(px(2.0))
                     .rounded(px(999.0))
                     .bg(pal.bg_tag)
                     .border_1()
                     .border_color(pal.border_subtle)
-                    .text_size(px(11.0))
+                    .text_size(px((scale.sm - 1.0).max(12.5)))
                     .text_color(pal.text_tag)
                     .child(text)
             }))
@@ -565,7 +581,7 @@ fn render_property_value(val: &PropertyValue, as_pills: bool, pal: &ThemePalette
             .flex()
             .flex_col()
             .flex_1()
-            .gap(px(3.0))
+            .gap(px(4.0))
             .pl_2()
             .border_l_2()
             .border_color(pal.border_subtle)
@@ -575,7 +591,7 @@ fn render_property_value(val: &PropertyValue, as_pills: bool, pal: &ThemePalette
                     .flex_row()
                     .gap_2()
                     .child(div().text_color(pal.text_muted).child(format!("{k}:")))
-                    .child(render_property_value(v, false, pal))
+                    .child(render_property_value(v, false, pal, scale))
             }))
             .into_any_element(),
     }

@@ -36,9 +36,9 @@ fn shared_font_resolver() -> &'static usvg::FontdbResolver {
             for font_bytes in ALL_BUNDLED_FONTS {
                 db.load_font_data(font_bytes.to_vec());
             }
-            db.set_sans_serif_family("Helvetica Neue");
-            db.set_serif_family("Georgia");
-            db.set_monospace_family("Menlo");
+            db.set_sans_serif_family("System Font");
+            db.set_serif_family("System Font");
+            db.set_monospace_family("Nordwand Mono");
             db
         })
     })
@@ -117,10 +117,7 @@ fn render_svg_uncached(
 
     let mut options = usvg::Options {
         default_size: usvg::Size::from_wh(480.0, 320.0).unwrap(),
-        font_family: match theme {
-            ThemeMode::Light => "Shantell Sans Normal".to_string(),
-            ThemeMode::Dark => "Chalkboard SE".to_string(),
-        },
+        font_family: "System Font".to_string(),
         ..Default::default()
     };
     if let Some(dir) = resources_dir {

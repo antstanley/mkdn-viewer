@@ -4,9 +4,10 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
 
 ## Highlights
 
-- **Bespoke Tactile Themes**
-  - **Light Mode — Paper · HB2**: Warm archival rag paper (`#F6F2E8`) with HB #2 graphite ink (`#3B3A36`), drafting blue-pencil links, and bundled open-source **Shantell Sans** pencil typography (plus an instant toggle to **Editorial** serif).
-  - **Dark Mode — Blackboard · Chalk**: Classroom slate blackboard (`#1B221E`) with soft powdery chalk (`#E7EAE3`), pastel chalk accents, and native macOS **Chalkboard SE** typography.
+- **Bespoke Tactile Themes & Crisp Typography**
+  - **Light Mode — Paper · HB2**: Warm archival rag paper (`#F6F2E8`) with HB #2 graphite ink color (`#3B3A36`) and drafting blue-pencil accents.
+  - **Dark Mode — Blackboard · Chalk**: Classroom slate blackboard (`#1B221E`) with soft powdery chalk text color (`#E7EAE3`) and pastel chalk accents.
+  - **Typography**: Clean macOS **SF Pro** sans-serif across all prose, headings, and UI, paired with bundled **Nordwand Mono** (SIL OFL) for code blocks and inline code, built on a disciplined modular type scale and paragraph/heading vertical rhythm.
 - **2-Pane Workspace**
   - **Collapsible Left Sidebar**: Recursive file-tree viewer showing the current folder and its children, directory expand/collapse, hidden-file toggle, active-file indicator, and live filesystem watching.
   - **Right Content Pane**: Centered reading canvas with **variable character widths**:
@@ -67,7 +68,6 @@ You can also associate it via Finder: right-click any `.md` file → **Get Info*
 | `⌘B` or `⌘\` | Toggle file tree sidebar |
 | `⌘1` / `⌘2` / `⌘3` / `⌘4` | Switch width: Narrow (`80ch`) / Regular (`100ch`) / Wide (`120ch`) / Full |
 | `⌘⇧T` | Toggle Paper · HB2 (Light) ↔ Blackboard · Chalk (Dark) |
-| `⌘⇧F` | Toggle Handcrafted (Pencil/Chalk) ↔ Editorial font |
 | `⌘O` | Open file or folder |
 | `⌘R` | Reload current file and folder tree |
 | `⌘+` / `⌘-` / `⌘0` | Zoom text in / out / reset |
@@ -85,4 +85,4 @@ cargo test
 
 ## License
 
-MIT License. Bundled **Shantell Sans** font is licensed under the SIL Open Font License 1.1 (`assets/fonts/ShantellSans-OFL.txt`).
+MIT License. Bundled **Nordwand Mono** font is licensed under the SIL Open Font License 1.1 (`assets/fonts/NordwandMono-OFL.txt`).

@@ -25,25 +25,27 @@ const PAPER_CHALK_THEME_JSON: &str = r##"{
   "default_appearance": "light",
   "typography": {
     "sans": [
-      "Shantell Sans Normal",
-      "Chalkboard SE",
+      "System Font",
+      "SF Pro Text",
       "Helvetica Neue",
       "sans-serif"
     ],
     "mono": [
-      "Menlo",
+      "Nordwand Mono",
       "SF Mono",
+      "Menlo",
       "monospace"
     ],
     "serif": [
-      "Iowan Old Style",
-      "Georgia",
-      "serif"
+      "System Font",
+      "SF Pro Text",
+      "Helvetica Neue",
+      "sans-serif"
     ],
     "body_family": "sans",
     "title_family": "sans",
     "code_family": "mono",
-    "base_size_px": 14.5,
+    "base_size_px": 14.0,
     "title_weight": 700,
     "label_weight": 500
   },
@@ -263,15 +265,7 @@ fn build_renderer(mode: ThemeMode) -> Renderer {
         ThemeMode::Dark => Color::rgba(0x21, 0x2A, 0x25, 0xFF),
     };
 
-    let theme_json = match mode {
-        ThemeMode::Light => PAPER_CHALK_THEME_JSON.to_string(),
-        ThemeMode::Dark => PAPER_CHALK_THEME_JSON.replace(
-            "\"Shantell Sans Normal\",\n      \"Chalkboard SE\"",
-            "\"Chalkboard SE\",\n      \"Shantell Sans Normal\"",
-        ),
-    };
-
-    let theme_selection = serde_json::from_str::<ThemeDocument>(&theme_json)
+    let theme_selection = serde_json::from_str::<ThemeDocument>(PAPER_CHALK_THEME_JSON)
         .ok()
         .and_then(|doc| ThemeSelection::document(doc, Some(appearance)).ok())
         .unwrap_or_else(|| ThemeSelection::preset(BuiltinPreset::Sketch, Some(appearance)))
@@ -281,9 +275,10 @@ fn build_renderer(mode: ThemeMode) -> Renderer {
         .with_native_theme(theme_selection)
         .with_background(bg);
 
-    if let Ok(profile_id) = MeasurementProfileId::new("mkdn-handcrafted") {
+    if let Ok(profile_id) = MeasurementProfileId::new("mkdn-sfpro") {
         if let Ok(identity) = TextMeasurementProfileIdentity::new(profile_id, "1") {
-            let measurer = Arc::new(HandcraftedTextMeasurer { width_scale: 1.26 });
+            // 1.18x width factor gives SF Pro edge-label pills clean breathing room
+            let measurer = Arc::new(HandcraftedTextMeasurer { width_scale: 1.18 });
             let policy =
                 TextMeasurementPolicy::host_display(identity, measurer, TextMeasurementPhase::ALL);
             builder = builder.with_text_measurement_policy(policy);

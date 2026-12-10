@@ -22,8 +22,7 @@ use url::Url;
 use cli::CliArgs;
 use ui::{
     OpenFile, PendingOpenQueue, QuitApp, ReloadFile, SetWidthFull, SetWidthNarrow, SetWidthRegular,
-    SetWidthWide, ToggleFontStyle, ToggleSidebar, ToggleTheme, ViewerView, ZoomIn, ZoomOut,
-    ZoomReset,
+    SetWidthWide, ToggleSidebar, ToggleTheme, ViewerView, ZoomIn, ZoomOut, ZoomReset,
 };
 
 fn decode_macos_url(raw: &str) -> Option<PathBuf> {
@@ -114,7 +113,6 @@ fn register_keybindings_and_menus(cx: &mut App) {
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-\\", ToggleSidebar, None),
         KeyBinding::new("cmd-shift-t", ToggleTheme, None),
-        KeyBinding::new("cmd-shift-f", ToggleFontStyle, None),
         KeyBinding::new("cmd-1", SetWidthNarrow, None),
         KeyBinding::new("cmd-2", SetWidthRegular, None),
         KeyBinding::new("cmd-3", SetWidthWide, None),
@@ -153,7 +151,6 @@ fn register_keybindings_and_menus(cx: &mut App) {
                 MenuItem::action("Full Width", SetWidthFull),
                 MenuItem::separator(),
                 MenuItem::action("Switch Paper / Blackboard Theme", ToggleTheme),
-                MenuItem::action("Switch Handcrafted / Editorial Font", ToggleFontStyle),
                 MenuItem::separator(),
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),

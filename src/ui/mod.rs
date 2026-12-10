@@ -17,7 +17,7 @@ use crate::file_tree::{FileKind, FileTree, classify_path};
 use crate::markdown::{ParsedDocument, parse_markdown};
 use crate::markdown::inline::LinkTarget;
 use crate::svg_render::{RenderedSvg, render_svg_file};
-use crate::theme::{ContentWidth, FontStyleMode, ThemeMode, palette};
+use crate::theme::{ContentWidth, ThemeMode, palette};
 use crate::watcher::FileWatcher;
 
 actions!(
@@ -25,7 +25,6 @@ actions!(
     [
         ToggleSidebar,
         ToggleTheme,
-        ToggleFontStyle,
         SetWidthNarrow,
         SetWidthRegular,
         SetWidthWide,
@@ -74,7 +73,6 @@ pub enum ActiveDocument {
 pub struct ViewerView {
     pub focus_handle: FocusHandle,
     pub theme_mode: ThemeMode,
-    pub font_style: FontStyleMode,
     pub content_width: ContentWidth,
     pub sidebar_open: bool,
     pub font_size: f32,
@@ -132,10 +130,10 @@ impl ViewerView {
         let mut view = Self {
             focus_handle: cx.focus_handle(),
             theme_mode,
-            font_style: FontStyleMode::Handcrafted,
             content_width,
             sidebar_open: !args.no_sidebar,
-            font_size: 16.0,
+            // Webaloha typography guide recommends 16–18px body text; 17px sits right in the sweet spot.
+            font_size: 17.0,
             file_tree,
             active_file: None,
             document: ActiveDocument::Empty,
@@ -532,11 +530,6 @@ impl ViewerView {
         cx.notify();
     }
 
-    fn on_toggle_font_style(&mut self, _: &ToggleFontStyle, _: &mut Window, cx: &mut Context<Self>) {
-        self.font_style = self.font_style.toggle();
-        cx.notify();
-    }
-
     fn on_set_width_narrow(&mut self, _: &SetWidthNarrow, _: &mut Window, cx: &mut Context<Self>) {
         self.content_width = ContentWidth::Narrow;
         cx.notify();
@@ -581,7 +574,7 @@ impl ViewerView {
     }
 
     fn on_zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
-        self.font_size = 16.0;
+        self.font_size = 17.0;
         cx.notify();
     }
 
@@ -592,7 +585,7 @@ impl ViewerView {
 
 impl Render for ViewerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pal = palette(self.theme_mode, self.font_style);
+        let pal = palette(self.theme_mode);
         let max_width_px = self.max_content_width_px(window, &pal);
 
         div()
@@ -601,7 +594,6 @@ impl Render for ViewerView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_theme))
-            .on_action(cx.listener(Self::on_toggle_font_style))
             .on_action(cx.listener(Self::on_set_width_narrow))
             .on_action(cx.listener(Self::on_set_width_regular))
             .on_action(cx.listener(Self::on_set_width_wide))

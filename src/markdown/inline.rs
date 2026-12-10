@@ -76,6 +76,7 @@ struct ActiveStyle {
     strike: bool,
     highlight: bool,
     code: bool,
+    code_pad: bool,
     math: bool,
     tag: bool,
     footnote: bool,
@@ -149,11 +150,17 @@ impl<'a> StyleBuilder<'a> {
             match node {
                 InlineNode::Text(s) => self.push_run(s, style),
                 InlineNode::Code(code) => {
+                    // Use SF Pro narrow no-break spaces (~2.5px) for crisp tight pill padding,
+                    // while rendering the code itself in optically matched Nordwand Mono Inline.
+                    let mut pad_st = style.clone();
+                    pad_st.code_pad = true;
+                    self.push_run("\u{202F}", &pad_st);
+
                     let mut st = style.clone();
                     st.code = true;
-                    // Non-breaking padding keeps inline code pills intact across line wraps
-                    let padded = format!("\u{00A0}{code}\u{00A0}");
-                    self.push_run(&padded, &st);
+                    self.push_run(code, &st);
+
+                    self.push_run("\u{202F}", &pad_st);
                 }
                 InlineNode::Math(expr) => {
                     let mut st = style.clone();
@@ -203,7 +210,7 @@ impl<'a> StyleBuilder<'a> {
                 InlineNode::Tag(tag) => {
                     let mut st = style.clone();
                     st.tag = true;
-                    let formatted = format!("\u{00A0}#{tag}\u{00A0}");
+                    let formatted = format!("\u{202F}#{tag}\u{202F}");
                     self.push_run(&formatted, &st);
                 }
                 InlineNode::FootnoteRef(label) => {
@@ -258,11 +265,15 @@ impl<'a> StyleBuilder<'a> {
             hl.color = Some(self.palette.text_highlight);
             has_hl = true;
         }
+        if style.code_pad {
+            hl.background_color = Some(self.palette.bg_inline_code);
+            has_hl = true;
+        }
         if style.code {
             hl.background_color = Some(self.palette.bg_inline_code);
             hl.color = Some(self.palette.text_inline_code);
             self.font_overrides
-                .push((start..end, SharedString::from(self.palette.mono_font)));
+                .push((start..end, SharedString::from(self.palette.inline_code_font)));
             has_hl = true;
         }
         if style.math {

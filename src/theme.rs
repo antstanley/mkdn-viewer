@@ -2,11 +2,18 @@ use gpui::{Hsla, Rgba, rgb, rgba};
 
 use crate::cli::{ThemeArg, WidthArg};
 
+/// Apple SF Pro on macOS via GPUI's CoreText resolver.
+pub const SF_PRO_FONT: &str = ".AppleSystemUIFont";
+/// Bundled Nordwand Mono typeface for fenced code blocks.
+pub const NORDWAND_MONO_FONT: &str = "Nordwand Mono";
+/// Optically x-height-matched Nordwand Mono variant for inline code spans alongside SF Pro.
+pub const NORDWAND_INLINE_FONT: &str = "Nordwand Code";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThemeMode {
-    /// Paper background with HB2 graphite pencil aesthetic.
+    /// Paper background with HB2 graphite pencil text color.
     Light,
-    /// Slate blackboard background with powdery chalk aesthetic.
+    /// Slate blackboard background with soft powdery chalk text color.
     Dark,
 }
 
@@ -44,31 +51,6 @@ impl ThemeMode {
         match self {
             Self::Light => "#3A3935",
             Self::Dark => "#E8EBE4",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FontStyleMode {
-    /// Signature handcrafted look: Pencil HB2 (Shantell Sans) in Light, Chalk (Chalkboard SE) in Dark.
-    Handcrafted,
-    /// Classic editorial reading typeface (Iowan Old Style / Charter) while keeping Paper & Blackboard palette.
-    Editorial,
-}
-
-impl FontStyleMode {
-    pub fn toggle(self) -> Self {
-        match self {
-            Self::Handcrafted => Self::Editorial,
-            Self::Editorial => Self::Handcrafted,
-        }
-    }
-
-    pub fn label(self, theme: ThemeMode) -> &'static str {
-        match (self, theme) {
-            (Self::Handcrafted, ThemeMode::Light) => "Pencil HB2",
-            (Self::Handcrafted, ThemeMode::Dark) => "Chalk",
-            (Self::Editorial, _) => "Editorial",
         }
     }
 }
@@ -118,6 +100,59 @@ impl ContentWidth {
             Self::Regular => Some(100),
             Self::Wide => Some(120),
             Self::Full => None,
+        }
+    }
+}
+
+/// Disciplined type scale & spacing tokens derived from the base body size
+/// (following https://webaloha.co/website-typography-guide/):
+/// - Body: 1rem (default 17px), line-height 1.60
+/// - Small / supporting: 0.875rem, line-height 1.45
+/// - Clear semantic heading hierarchy: H1 (2.5rem / 1.10), H2 (2.0rem / 1.15),
+///   H3 (1.5rem / 1.22), H4 (1.1875rem / 1.30), H5 (1.0625rem / 1.35), H6 (0.9375rem / 1.35)
+/// - Paragraph spacing visibly smaller than space above section headings so document structure
+///   reads effortlessly at a glance.
+#[derive(Debug, Clone, Copy)]
+pub struct TypeScale {
+    pub base: f32,
+    pub sm: f32,
+    pub body_lh: f32,
+    pub sm_lh: f32,
+    pub code_block: f32,
+    pub code_block_lh: f32,
+    pub paragraph_gap: f32,
+    pub block_top: f32,
+    pub block_bottom: f32,
+}
+
+impl TypeScale {
+    pub fn from_base(base: f32) -> Self {
+        Self {
+            base,
+            sm: (base * 0.875).max(13.0),
+            body_lh: base * 1.60,
+            sm_lh: (base * 0.875).max(13.0) * 1.45,
+            // Nordwand Mono has slightly taller x-height (0.540) vs SF Pro (0.508),
+            // so 0.9375rem aligns its optical size tightly with body prose.
+            code_block: base * 0.9375,
+            code_block_lh: (base * 0.9375) * 1.55,
+            // Paragraph spacing (0.9em) is clearly smaller than heading top margins (1.5–2.4em)
+            paragraph_gap: base * 0.90,
+            block_top: base * 0.35,
+            block_bottom: base * 1.25,
+        }
+    }
+
+    /// Returns `(font_size, line_height, margin_top, margin_bottom)` for heading level 1..=6.
+    pub fn heading(self, level: u8) -> (f32, f32, f32, f32) {
+        let b = self.base;
+        match level {
+            1 => (b * 2.50, b * 2.50 * 1.10, b * 0.50, b * 0.95),
+            2 => (b * 2.00, b * 2.00 * 1.15, b * 2.35, b * 0.65),
+            3 => (b * 1.50, b * 1.50 * 1.22, b * 1.85, b * 0.50),
+            4 => (b * 1.1875, b * 1.1875 * 1.30, b * 1.50, b * 0.40),
+            5 => (b * 1.0625, b * 1.0625 * 1.35, b * 1.30, b * 0.35),
+            _ => (b * 0.9375, b * 0.9375 * 1.35, b * 1.20, b * 0.35),
         }
     }
 }
@@ -175,11 +210,13 @@ pub struct ThemePalette {
     pub callout_danger: CalloutColors,
     pub callout_quote: CalloutColors,
 
-    // Fonts
+    // Fonts — SF Pro sans-serif everywhere, Nordwand Mono for code blocks,
+    // optically matched Nordwand Code for inline code spans.
     pub prose_font: &'static str,
     pub heading_font: &'static str,
     pub ui_font: &'static str,
     pub mono_font: &'static str,
+    pub inline_code_font: &'static str,
 }
 
 fn c(hex: u32) -> Hsla {
@@ -190,14 +227,10 @@ fn ca(hex: u32) -> Hsla {
     Hsla::from(rgba(hex))
 }
 
-pub fn palette(mode: ThemeMode, font_style: FontStyleMode) -> ThemePalette {
+pub fn palette(mode: ThemeMode) -> ThemePalette {
     match mode {
         ThemeMode::Light => {
-            // Warm cotton rag paper + HB #2 graphite pencil aesthetic
-            let (prose_font, heading_font) = match font_style {
-                FontStyleMode::Handcrafted => ("Shantell Sans Normal", "Shantell Sans Normal"),
-                FontStyleMode::Editorial => ("Iowan Old Style", "Iowan Old Style"),
-            };
+            // Warm archival rag paper + HB #2 graphite pencil color palette, SF Pro + Nordwand Mono
             ThemePalette {
                 mode,
                 canvas_bg: c(0xF6F2E8),
@@ -216,21 +249,22 @@ pub fn palette(mode: ThemeMode, font_style: FontStyleMode) -> ThemePalette {
                 border_strong: c(0xA89F8D),
                 active_accent: c(0x3B3A36),
 
-                // HB #2 graphite: soft warm charcoal, never harsh digital black
+                // HB #2 graphite ink color (WCAG AA+ contrast on warm paper)
                 text_primary: c(0x3B3A36),
                 text_heading: c(0x262522),
-                text_secondary: c(0x57544D),
-                text_muted: c(0x787368),
-                // Classic architectural drafting blue pencil
-                text_link: c(0x2A5B7C),
-                text_wikilink: c(0x5A437A),
-                text_inline_code: c(0x5A3D2B),
-                bg_inline_code: c(0xE9E2D0),
-                // Translucent warm yellow pencil-highlighter wash
+                text_secondary: c(0x55524B),
+                text_muted: c(0x6D685E),
+                // Architectural drafting blue pencil
+                text_link: c(0x255678),
+                text_wikilink: c(0x59407A),
+                text_inline_code: c(0x4F3626),
+                // Soft translucent tint so inline code flows naturally on the line
+                bg_inline_code: ca(0xDFD6C099),
+                // Warm yellow highlighter wash
                 bg_highlight: ca(0xF4DF7ACC),
                 text_highlight: c(0x2B2820),
                 bg_tag: c(0xE6DFCE),
-                text_tag: c(0x4F4B43),
+                text_tag: c(0x4B473F),
                 blockquote_bar: c(0x7D776A),
                 blockquote_bg: c(0xF0EAD9),
                 checkbox_checked: c(0x3E6E50),
@@ -261,18 +295,15 @@ pub fn palette(mode: ThemeMode, font_style: FontStyleMode) -> ThemePalette {
                     title: c(0x523D5E),
                 },
 
-                prose_font,
-                heading_font,
-                ui_font: ".AppleSystemUIFont",
-                mono_font: "Menlo",
+                prose_font: SF_PRO_FONT,
+                heading_font: SF_PRO_FONT,
+                ui_font: SF_PRO_FONT,
+                mono_font: NORDWAND_MONO_FONT,
+                inline_code_font: NORDWAND_INLINE_FONT,
             }
         }
         ThemeMode::Dark => {
-            // Classic classroom slate blackboard + soft powdery chalk aesthetic
-            let (prose_font, heading_font) = match font_style {
-                FontStyleMode::Handcrafted => ("Chalkboard SE", "Chalkboard SE"),
-                FontStyleMode::Editorial => ("Charter", "Charter"),
-            };
+            // Classroom slate blackboard + powdery chalk color palette, SF Pro + Nordwand Mono
             ThemePalette {
                 mode,
                 canvas_bg: c(0x1B221E),
@@ -291,16 +322,16 @@ pub fn palette(mode: ThemeMode, font_style: FontStyleMode) -> ThemePalette {
                 border_strong: c(0x52655B),
                 active_accent: c(0xE8ECE4),
 
-                // Soft warm white chalk dust
+                // Powdery white chalk ink color (WCAG AA+ contrast on dark slate)
                 text_primary: c(0xE7EAE3),
                 text_heading: c(0xF6F8F2),
-                text_secondary: c(0xBCC4BC),
-                text_muted: c(0x8D9990),
+                text_secondary: c(0xC0C8C0),
+                text_muted: c(0x94A097),
                 // Pastel sky & lavender chalk
                 text_link: c(0x8ECAE6),
                 text_wikilink: c(0xCBAEEB),
                 text_inline_code: c(0xF2C69E),
-                bg_inline_code: c(0x26312B),
+                bg_inline_code: ca(0x2D3B34CC),
                 // Warm butter-chalk highlight
                 bg_highlight: ca(0x6C5E28CC),
                 text_highlight: c(0xFAF2B8),
@@ -336,10 +367,11 @@ pub fn palette(mode: ThemeMode, font_style: FontStyleMode) -> ThemePalette {
                     title: c(0xD7C4F0),
                 },
 
-                prose_font,
-                heading_font,
-                ui_font: ".AppleSystemUIFont",
-                mono_font: "Menlo",
+                prose_font: SF_PRO_FONT,
+                heading_font: SF_PRO_FONT,
+                ui_font: SF_PRO_FONT,
+                mono_font: NORDWAND_MONO_FONT,
+                inline_code_font: NORDWAND_INLINE_FONT,
             }
         }
     }

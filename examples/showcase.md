@@ -54,7 +54,7 @@ $$
 | Capability | Engine | Shortcuts | Status |
 | :--- | :--- | :---: | ---: |
 | Variable Reading Width | Live `ch` measurement | `⌘1` `⌘2` `⌘3` `⌘4` | **Ready** |
-| Paper & Blackboard Themes | GPUI + Shantell Sans / Chalkboard SE | `⌘⇧T` | **Ready** |
+| Paper & Blackboard Themes | GPUI + SF Pro & Nordwand Mono | `⌘⇧T` | **Ready** |
 | Syntax Highlighting | `syntect` + `two-face` (150+ langs) | One-click Copy | **Ready** |
 | Mermaid Diagrams | `merman` (35 diagram families) | Diagram / Source | **Ready** |
 | SVG Vector Rendering | `resvg` + `usvg` at 2× Retina | Native & Inline | **Ready** |

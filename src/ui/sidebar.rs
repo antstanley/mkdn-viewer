@@ -215,7 +215,7 @@ pub fn render_sidebar(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(px(13.5))
                                         .text_color(name_color)
                                         .font_weight(if is_active || row.kind == FileKind::Directory {
                                             FontWeight::SEMIBOLD
@@ -247,7 +247,7 @@ pub fn render_sidebar(
                 .py(px(7.0))
                 .border_t_1()
                 .border_color(pal.border_subtle)
-                .text_size(px(10.5))
+                .text_size(px(11.5))
                 .text_color(pal.text_muted)
                 .child("⌘B Tree · ⌘1–4 Width · ⌘⇧T Theme"),
         )
