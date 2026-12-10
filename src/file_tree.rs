@@ -8,6 +8,7 @@ pub enum FileKind {
     Markdown,
     Svg,
     Image,
+    Video,
     Other,
 }
 
@@ -68,6 +69,7 @@ pub fn classify_path(path: &Path) -> FileKind {
         Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tiff" | "tif") => {
             FileKind::Image
         }
+        Some("mp4" | "mov" | "m4v" | "webm" | "mkv" | "avi" | "ogv") => FileKind::Video,
         _ => FileKind::Other,
     }
 }
@@ -219,7 +221,10 @@ fn try_resolve_direct(base: &Path, target: &str) -> Option<PathBuf> {
     if candidate.is_file() {
         return Some(candidate);
     }
-    for ext in ["md", "markdown", "mkdn", "mdx", "svg", "png", "jpg", "jpeg", "webp"] {
+    for ext in [
+        "md", "markdown", "mkdn", "mdx", "svg", "png", "jpg", "jpeg", "webp", "mp4", "mov", "m4v",
+        "webm",
+    ] {
         let with_ext = base.join(format!("{target}.{ext}"));
         if with_ext.is_file() {
             return Some(with_ext);
@@ -339,8 +344,9 @@ fn read_dir_children(
             FileKind::Directory => 0,
             FileKind::Markdown => 1,
             FileKind::Svg => 2,
-            FileKind::Image => 3,
-            FileKind::Other => 4,
+            FileKind::Video => 3,
+            FileKind::Image => 4,
+            FileKind::Other => 5,
         };
         rank(a.kind)
             .cmp(&rank(b.kind))

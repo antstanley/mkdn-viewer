@@ -33,6 +33,15 @@ toml = "1.2"
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-default-fancy"] }
 url = "2.5"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSDictionary", "NSError", "NSString", "NSURL", "NSValue"] }
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = { version = "0.3.2", features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGImage"] }
+objc2-core-video = { version = "0.3.2", features = ["CVBuffer", "CVPixelBuffer"] }
+objc2-core-media = { version = "0.3.2", features = ["CMTime", "CMTimeRange"] }
+objc2-av-foundation = { version = "0.3.2", features = ["AVAsset", "AVAssetImageGenerator", "AVAssetTrack", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media", "objc2-core-video"] }
+
 [profile.release]
 opt-level = 3
 lto = "thin"

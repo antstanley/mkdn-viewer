@@ -8,6 +8,7 @@ use crate::ui::blocks::{RenderCtx, render_block, render_code_block_element, rend
 use crate::ui::diagram::{
     render_zoom_controls, render_zoomable_svg_canvas, resolve_effective_viewport,
 };
+use crate::ui::video_player::{VideoBlockOptions, render_video_card};
 use crate::ui::{ActiveDocument, ViewerView};
 
 pub fn render_content_pane(
@@ -70,6 +71,7 @@ pub fn render_content_pane(
                     .active_diagram_drag
                     .as_ref()
                     .map(|d| d.diagram_id.as_str()),
+                video_players: &view.video_players,
                 copied_block_id: view.copied_block.as_ref().map(|(id, _)| id.as_str()),
                 visited_embeds: &visited_embeds,
             };
@@ -315,6 +317,46 @@ pub fn render_content_pane(
                                     .object_fit(ObjectFit::Contain),
                             ),
                     )
+                    .into_any_element(),
+            ));
+        }
+        ActiveDocument::Video { path } => {
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "video".to_string());
+            let vid_id = "standalone-video";
+            scroll_children.push(wrap_centered(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .w_full()
+                    .child(
+                        div()
+                            .font_family(pal.heading_font)
+                            .text_size(px(view.font_size * 1.35))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(pal.text_heading)
+                            .child(file_name.clone()),
+                    )
+                    .child(render_video_card(
+                        vid_id,
+                        Some(path),
+                        &file_name,
+                        None,
+                        Some(&file_name),
+                        VideoBlockOptions {
+                            muted: false,
+                            loop_video: false,
+                            max_stage_height: 620.0,
+                        },
+                        view.video_players.get(vid_id),
+                        effective_col_w,
+                        pal,
+                        scale,
+                        cx,
+                    ))
                     .into_any_element(),
             ));
         }

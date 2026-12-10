@@ -8,6 +8,7 @@ mod mermaid;
 mod svg_render;
 mod theme;
 mod ui;
+mod video;
 mod watcher;
 
 use gpui::{

@@ -18,6 +18,10 @@ use crate::ui::diagram::{
     DiagramViewportState, render_zoom_controls, render_zoomable_svg_canvas,
     resolve_effective_viewport,
 };
+use crate::ui::video_player::{
+    VideoBlockOptions, render_video_card, render_video_embed_card, resolve_local_media_path,
+};
+use crate::video::InlineVideoPlayer;
 
 pub struct RenderCtx<'a> {
     pub pal: &'a ThemePalette,
@@ -32,6 +36,7 @@ pub struct RenderCtx<'a> {
     pub toggled_blocks: &'a HashSet<String>,
     pub diagram_states: &'a HashMap<String, DiagramViewportState>,
     pub active_drag_id: Option<&'a str>,
+    pub video_players: &'a HashMap<String, InlineVideoPlayer>,
     pub copied_block_id: Option<&'a str>,
     pub visited_embeds: &'a HashSet<PathBuf>,
 }
@@ -452,6 +457,68 @@ pub fn render_block(
                 .mt(px(mt))
                 .mb(px(mb))
                 .child(render_image_block(id_prefix, src, alt, title, ctx, cx))
+                .into_any_element()
+        }
+
+        Block::Video {
+            src,
+            poster,
+            caption,
+            muted,
+            loop_video,
+            ..
+        } => {
+            let mt = if ctx.nested || is_first { 0.0 } else { sc.block_top };
+            let mb = if ctx.nested && is_last { 0.0 } else { sc.block_bottom };
+            let vid_id = format!("vid-{id_prefix}");
+            let resolved = resolve_local_media_path(src, ctx.base_dir, &ctx.file_tree.root);
+            let poster_path = poster
+                .as_deref()
+                .and_then(|p| resolve_local_media_path(p, ctx.base_dir, &ctx.file_tree.root));
+            div()
+                .w_full()
+                .mt(px(mt))
+                .mb(px(mb))
+                .child(render_video_card(
+                    &vid_id,
+                    resolved.as_deref(),
+                    src,
+                    poster_path.as_deref(),
+                    caption.as_deref(),
+                    VideoBlockOptions {
+                        muted: *muted,
+                        loop_video: *loop_video,
+                        max_stage_height: 520.0,
+                    },
+                    ctx.video_players.get(&vid_id),
+                    ctx.max_media_width,
+                    pal,
+                    sc,
+                    cx,
+                ))
+                .into_any_element()
+        }
+
+        Block::VideoEmbed {
+            url,
+            platform,
+            title,
+        } => {
+            let mt = if ctx.nested || is_first { 0.0 } else { sc.block_top };
+            let mb = if ctx.nested && is_last { 0.0 } else { sc.block_bottom };
+            div()
+                .w_full()
+                .mt(px(mt))
+                .mb(px(mb))
+                .child(render_video_embed_card(
+                    id_prefix,
+                    url,
+                    platform,
+                    title.as_deref(),
+                    pal,
+                    sc,
+                    cx,
+                ))
                 .into_any_element()
         }
 
@@ -1129,6 +1196,26 @@ fn render_obsidian_embed(
             ctx,
             cx,
         ),
+        FileKind::Video => {
+            let vid_id = format!("vid-emb-{id_prefix}");
+            render_video_card(
+                &vid_id,
+                Some(&path),
+                target,
+                None,
+                alias,
+                VideoBlockOptions {
+                    muted: false,
+                    loop_video: false,
+                    max_stage_height: 520.0,
+                },
+                ctx.video_players.get(&vid_id),
+                ctx.max_media_width,
+                pal,
+                sc,
+                cx,
+            )
+        }
         FileKind::Markdown => {
             if ctx.visited_embeds.contains(&path) || ctx.visited_embeds.len() > 4 {
                 return div()

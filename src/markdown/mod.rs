@@ -89,6 +89,19 @@ pub enum Block {
         alt: String,
         title: String,
     },
+    Video {
+        src: String,
+        poster: Option<String>,
+        caption: Option<String>,
+        muted: bool,
+        loop_video: bool,
+        autoplay: bool,
+    },
+    VideoEmbed {
+        url: String,
+        platform: String,
+        title: Option<String>,
+    },
     ObsidianEmbed {
         target: String,
         alias: Option<String>,
@@ -347,6 +360,10 @@ impl<'a> EventCursor<'a> {
                             svg: svg_block,
                             caption: None,
                         });
+                    } else if let Some(video_block) = extract_html_video(trimmed) {
+                        blocks.push(video_block);
+                    } else if let Some(embed_block) = extract_html_video_iframe(trimmed) {
+                        blocks.push(embed_block);
                     } else if let Some(img_block) = extract_html_img(trimmed) {
                         blocks.push(img_block);
                     } else if let Some(details) = extract_details_block(trimmed) {
@@ -566,6 +583,22 @@ impl<'a> EventCursor<'a> {
                             None
                         };
                         Block::ObsidianEmbed { target: src, alias }
+                    } else if crate::video::is_any_video_path(std::path::Path::new(&src)) {
+                        let caption = if !title.is_empty() {
+                            Some(title)
+                        } else if !alt.is_empty() {
+                            Some(alt)
+                        } else {
+                            None
+                        };
+                        Block::Video {
+                            src,
+                            poster: None,
+                            caption,
+                            muted: false,
+                            loop_video: false,
+                            autoplay: false,
+                        }
                     } else {
                         Block::Image { src, alt, title }
                     };
@@ -611,6 +644,47 @@ impl<'a> EventCursor<'a> {
                     flush_para(&mut current_inlines, &mut out_blocks);
                     if let Some(svg) = extract_svg_block(&svg_buf) {
                         out_blocks.push(Block::InlineSvg { svg, caption: None });
+                    }
+                }
+                Event::InlineHtml(html) if html.to_ascii_lowercase().contains("<video") => {
+                    let mut vid_buf = html.to_string();
+                    self.next();
+                    while !vid_buf.to_ascii_lowercase().contains("</video>")
+                        && !vid_buf.trim_end().ends_with("/>")
+                    {
+                        match self.peek() {
+                            Some(Event::End(TagEnd::Paragraph)) | None => break,
+                            _ => {
+                                if let Some(ev) = self.next() {
+                                    match ev {
+                                        Event::InlineHtml(h)
+                                        | Event::Html(h)
+                                        | Event::Text(h) => vid_buf.push_str(h),
+                                        Event::SoftBreak => vid_buf.push('\n'),
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    flush_para(&mut current_inlines, &mut out_blocks);
+                    if let Some(vid) = extract_html_video(&vid_buf) {
+                        out_blocks.push(vid);
+                    }
+                }
+                Event::InlineHtml(html) if html.to_ascii_lowercase().contains("<iframe") => {
+                    let mut iframe_buf = html.to_string();
+                    self.next();
+                    if let Some(embed) = extract_html_video_iframe(&iframe_buf) {
+                        flush_para(&mut current_inlines, &mut out_blocks);
+                        out_blocks.push(embed);
+                        // Consume closing `</iframe>` if present right after
+                        if matches!(self.peek(), Some(Event::InlineHtml(h)) if h.to_ascii_lowercase().contains("</iframe>"))
+                        {
+                            self.next();
+                        }
+                    } else {
+                        iframe_buf.clear();
                     }
                 }
                 _ => {
@@ -924,6 +998,88 @@ fn extract_svg_block(html: &str) -> Option<String> {
     }
 }
 
+fn extract_html_attr(tag: &str, name: &str) -> Option<String> {
+    let pattern = format!(r#"(?i)\b{name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#);
+    let re = Regex::new(&pattern).ok()?;
+    let caps = re.captures(tag)?;
+    caps.get(1)
+        .or_else(|| caps.get(2))
+        .or_else(|| caps.get(3))
+        .map(|m| m.as_str().to_string())
+}
+
+fn has_html_bool_attr(tag: &str, name: &str) -> bool {
+    let pattern = format!(r#"(?i)(?:\s|^){name}(?:\s*=\s*(?:"(?:true|{name}|)"|'(?:true|{name}|)'|true|{name})|\s|/|>|$)"#);
+    Regex::new(&pattern)
+        .map(|re| re.is_match(tag))
+        .unwrap_or(false)
+}
+
+fn extract_html_video(html: &str) -> Option<Block> {
+    static VIDEO_OPEN_RE: OnceLock<Regex> = OnceLock::new();
+    static SOURCE_TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let video_re = VIDEO_OPEN_RE.get_or_init(|| Regex::new(r"(?is)<video\b[^>]*>").unwrap());
+    let source_re = SOURCE_TAG_RE.get_or_init(|| Regex::new(r"(?is)<source\b[^>]*>").unwrap());
+
+    let open_tag = video_re.find(html)?.as_str();
+    let mut src = extract_html_attr(open_tag, "src");
+
+    // If `<video>` doesn't carry `src`, prefer a native MP4/MOV `<source>`, else first `<source>`
+    if src.is_none() {
+        let mut first_src: Option<String> = None;
+        for m in source_re.find_iter(html) {
+            if let Some(candidate) = extract_html_attr(m.as_str(), "src") {
+                if crate::video::is_native_video_path(std::path::Path::new(&candidate)) {
+                    src = Some(candidate);
+                    break;
+                }
+                if first_src.is_none() {
+                    first_src = Some(candidate);
+                }
+            }
+        }
+        if src.is_none() {
+            src = first_src;
+        }
+    }
+
+    let src = src?.trim().to_string();
+    if src.is_empty() {
+        return None;
+    }
+
+    let poster = extract_html_attr(open_tag, "poster").filter(|s| !s.trim().is_empty());
+    let caption = extract_html_attr(open_tag, "title")
+        .or_else(|| extract_html_attr(open_tag, "aria-label"))
+        .filter(|s| !s.trim().is_empty());
+    let muted = has_html_bool_attr(open_tag, "muted");
+    let loop_video = has_html_bool_attr(open_tag, "loop");
+    let autoplay = has_html_bool_attr(open_tag, "autoplay");
+
+    Some(Block::Video {
+        src,
+        poster,
+        caption,
+        muted,
+        loop_video,
+        autoplay,
+    })
+}
+
+fn extract_html_video_iframe(html: &str) -> Option<Block> {
+    static IFRAME_RE: OnceLock<Regex> = OnceLock::new();
+    let iframe_re = IFRAME_RE.get_or_init(|| Regex::new(r"(?is)<iframe\b[^>]*>").unwrap());
+    let tag = iframe_re.find(html)?.as_str();
+    let url = extract_html_attr(tag, "src")?.trim().to_string();
+    let platform = crate::video::detect_video_embed_platform(&url)?.to_string();
+    let title = extract_html_attr(tag, "title").filter(|s| !s.trim().is_empty());
+    Some(Block::VideoEmbed {
+        url,
+        platform,
+        title,
+    })
+}
+
 fn extract_html_img(html: &str) -> Option<Block> {
     static IMG_RE: OnceLock<Regex> = OnceLock::new();
     static SRC_RE: OnceLock<Regex> = OnceLock::new();
@@ -1087,5 +1243,53 @@ Footnote reference[^1].
             assert_eq!(rendered.logical_width, 680.0);
             assert_eq!(rendered.logical_height, 220.0);
         }
+    }
+
+    #[test]
+    fn parses_html_video_source_tags_markdown_videos_and_iframes() {
+        let md = r#"
+<video src="clips/demo.mp4" controls loop muted poster="thumb.png" title="Walkthrough"></video>
+
+<video controls>
+  <source src="clips/alt.webm" type="video/webm">
+  <source src="clips/alt.mov" type="video/quicktime">
+</video>
+
+![Screen recording](clips/recording.mov)
+
+![[demo.mp4|Inline Clip]]
+
+<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" title="Demo Talk"></iframe>
+"#;
+
+        let doc = parse_markdown(md);
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            Block::Video {
+                src,
+                poster: Some(p),
+                caption: Some(c),
+                muted: true,
+                loop_video: true,
+                autoplay: false,
+            } if src == "clips/demo.mp4" && p == "thumb.png" && c == "Walkthrough"
+        )));
+        // Prefers native .mov source over .webm when multiple <source> children exist
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            Block::Video { src, .. } if src == "clips/alt.mov"
+        )));
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            Block::Video { src, caption: Some(c), .. } if src == "clips/recording.mov" && c == "Screen recording"
+        )));
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            Block::ObsidianEmbed { target, alias: Some(a) } if target == "demo.mp4" && a == "Inline Clip"
+        )));
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            Block::VideoEmbed { platform, title: Some(t), .. } if platform == "YouTube" && t == "Demo Talk"
+        )));
     }
 }

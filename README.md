@@ -27,6 +27,10 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
   - **Interactive Zoom & Pan**: Click-and-drag to pan in 2D, pinch on the trackpad or hold `⌘+Scroll` to zoom (`10%–400%`) centered on the cursor, double-click to toggle **100% ↔ Fit**, or use the header `− / 100% / +`, **Fit**, and **Expand** controls. Diagrams stay vector-sharp at any magnification via Retina tile rasterization directly from `usvg::Tree`.
 - **Full SVG Vector Rendering**
   - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation and interactive zoom & pan for standalone `.svg` files. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.
+- **Native Hardware-Accelerated Inline Video (Apple Silicon)**
+  - Zero-copy **AVFoundation + VideoToolbox** playback straight into GPUI's Metal NV12 surface (`gpui::surface`) with **zero external FFmpeg/WebView dependencies**.
+  - Works for HTML `<video>` / `<source>` tags, Markdown `![caption](clip.mp4)` links, Obsidian `![[demo.mov]]` embeds, and standalone `.mp4` / `.mov` / `.m4v` files in the sidebar.
+  - Features auto-generated first-frame thumbnails, play/pause, click-and-drag frame-accurate scrub bar, live timestamps, mute, loop, and clean fallback media cards for WebM/MKV containers and YouTube/Vimeo/Loom `<iframe>` embeds.
 - **macOS Native & CLI Ready**
   - Launch directly from the terminal (`mkdn-viewer README.md`, `mkdn-viewer ./docs`), drag-and-drop files onto the window, or bundle as `MkdnViewer.app` and associate as macOS's default Markdown viewer for Finder double-clicks and "Open With".
 

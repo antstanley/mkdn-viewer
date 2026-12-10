@@ -3,6 +3,7 @@ pub mod content;
 pub mod diagram;
 pub mod sidebar;
 pub mod toolbar;
+pub mod video_player;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, ExternalPaths, FocusHandle, Focusable, MouseButton,
@@ -24,6 +25,8 @@ use crate::ui::diagram::{
     ActiveDiagramDrag, DiagramViewportState, MAX_ZOOM, MIN_ZOOM, clamp_pan, compute_fit_zoom,
     compute_initial_layout, resolve_effective_viewport,
 };
+use crate::ui::video_player::{ActiveVideoScrub, resolve_local_media_path};
+use crate::video::{InlineVideoPlayer, is_native_video_path};
 use crate::watcher::FileWatcher;
 
 actions!(
@@ -65,6 +68,9 @@ pub enum ActiveDocument {
     Image {
         path: PathBuf,
     },
+    Video {
+        path: PathBuf,
+    },
     PlainText {
         path: PathBuf,
         raw: String,
@@ -93,6 +99,10 @@ pub struct ViewerView {
     pub diagram_states: HashMap<String, DiagramViewportState>,
     /// Active mouse-pan drag on a Mermaid or SVG viewport canvas.
     pub active_diagram_drag: Option<ActiveDiagramDrag>,
+    /// Active inline AVFoundation video players keyed by block ID (paused & dropped on file switch).
+    pub video_players: HashMap<String, InlineVideoPlayer>,
+    /// Active timeline scrub drag on a video player scrub bar.
+    pub active_video_scrub: Option<ActiveVideoScrub>,
     /// Tracks the last copied code block ID and timestamp for brief "Copied ✓" feedback.
     pub copied_block: Option<(String, Instant)>,
     /// Optional transient status message (e.g. broken wikilink or reload feedback).
@@ -151,6 +161,8 @@ impl ViewerView {
             toggled_blocks: HashSet::new(),
             diagram_states: HashMap::new(),
             active_diagram_drag: None,
+            video_players: HashMap::new(),
+            active_video_scrub: None,
             copied_block: None,
             status_toast: None,
             sidebar_scroll: ScrollHandle::new(),
@@ -179,15 +191,32 @@ impl ViewerView {
             .detach();
         }
 
-        // Periodic lightweight poller (150ms) for live file changes, macOS openURLs events, and toast expiry
+        // Adaptive poller: 16ms (~60fps) while any inline video is playing/scrubbing,
+        // dropping back to an idle 150ms for file-watching, openURLs, and toast expiry.
         cx.spawn_in(window, async move |this, cx| {
+            let mut last_bg_poll = Instant::now();
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(150))
-                    .await;
+                let fast_tick = this
+                    .read_with(cx, |view, _| view.any_video_needs_fast_tick())
+                    .unwrap_or(false);
+                let delay = if fast_tick {
+                    Duration::from_millis(16)
+                } else {
+                    Duration::from_millis(150)
+                };
+                cx.background_executor().timer(delay).await;
+
+                let run_bg = last_bg_poll.elapsed() >= Duration::from_millis(145);
+                if run_bg {
+                    last_bg_poll = Instant::now();
+                }
+
                 let still_alive = this
                     .update_in(cx, |view, window, cx| {
-                        view.tick_background_events(window, cx);
+                        view.tick_video_frames(cx);
+                        if run_bg {
+                            view.tick_background_events(window, cx);
+                        }
                     })
                     .is_ok();
                 if !still_alive {
@@ -286,6 +315,8 @@ impl ViewerView {
         self.toggled_blocks.clear();
         self.diagram_states.clear();
         self.active_diagram_drag = None;
+        self.video_players.clear();
+        self.active_video_scrub = None;
         self.load_file_contents(&canonical, true);
         self.watcher = FileWatcher::new(&self.file_tree.root, Some(&canonical));
         self.update_window_title(window);
@@ -303,9 +334,36 @@ impl ViewerView {
                     let parsed = parse_markdown(&raw);
                     let mut heading_indices = HashMap::new();
                     let fm_offset = if parsed.frontmatter.is_some() { 1 } else { 0 };
+                    let base_dir = path.parent();
                     for (idx, block) in parsed.blocks.iter().enumerate() {
                         if let crate::markdown::Block::Heading { slug, .. } = block {
                             heading_indices.entry(slug.clone()).or_insert(idx + fm_offset);
+                        }
+                        if let crate::markdown::Block::Video {
+                            src,
+                            muted,
+                            loop_video,
+                            autoplay: true,
+                            ..
+                        } = block
+                        {
+                            let vid_id = format!("vid-b{idx}");
+                            if !self.video_players.contains_key(&vid_id) {
+                                if let Some(resolved) =
+                                    resolve_local_media_path(src, base_dir, &self.file_tree.root)
+                                {
+                                    if is_native_video_path(&resolved) {
+                                        if let Ok(player) = InlineVideoPlayer::open(
+                                            &resolved,
+                                            *muted,
+                                            *loop_video,
+                                            true,
+                                        ) {
+                                            self.video_players.insert(vid_id, player);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     self.document = ActiveDocument::Markdown {
@@ -346,6 +404,11 @@ impl ViewerView {
             },
             FileKind::Image => {
                 self.document = ActiveDocument::Image {
+                    path: path.to_path_buf(),
+                };
+            }
+            FileKind::Video => {
+                self.document = ActiveDocument::Video {
                     path: path.to_path_buf(),
                 };
             }
@@ -688,6 +751,138 @@ impl ViewerView {
         cx.notify();
     }
 
+    // Inline AVFoundation video player controls
+    fn any_video_needs_fast_tick(&self) -> bool {
+        self.active_video_scrub.is_some()
+            || self.video_players.values().any(|p| p.needs_fast_tick())
+    }
+
+    fn tick_video_frames(&mut self, cx: &mut Context<Self>) {
+        let mut any_changed = false;
+        for player in self.video_players.values_mut() {
+            if player.poll_frame() {
+                any_changed = true;
+            }
+        }
+        if any_changed {
+            cx.notify();
+        }
+    }
+
+    fn ensure_video_player(
+        &mut self,
+        video_id: &str,
+        path: &Path,
+        init_muted: bool,
+        init_loop: bool,
+    ) -> Option<&mut InlineVideoPlayer> {
+        if !self.video_players.contains_key(video_id) {
+            match InlineVideoPlayer::open(path, init_muted, init_loop, false) {
+                Ok(player) => {
+                    self.video_players.insert(video_id.to_string(), player);
+                }
+                Err(_) => return None,
+            }
+        }
+        self.video_players.get_mut(video_id)
+    }
+
+    pub fn video_toggle_play(
+        &mut self,
+        video_id: &str,
+        path: &Path,
+        init_muted: bool,
+        init_loop: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(player) = self.ensure_video_player(video_id, path, init_muted, init_loop) {
+            player.toggle_play();
+            cx.notify();
+        }
+    }
+
+    pub fn video_toggle_mute(
+        &mut self,
+        video_id: &str,
+        path: &Path,
+        init_muted: bool,
+        init_loop: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(player) = self.ensure_video_player(video_id, path, init_muted, init_loop) {
+            player.toggle_mute();
+            cx.notify();
+        }
+    }
+
+    pub fn video_toggle_loop(
+        &mut self,
+        video_id: &str,
+        path: &Path,
+        init_muted: bool,
+        init_loop: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(player) = self.ensure_video_player(video_id, path, init_muted, init_loop) {
+            player.toggle_loop();
+            cx.notify();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn video_scrub_mouse_down(
+        &mut self,
+        video_id: &str,
+        path: &Path,
+        event: &MouseDownEvent,
+        track_bounds: Bounds<Pixels>,
+        duration: f64,
+        init_muted: bool,
+        init_loop: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let track_w = f32::from(track_bounds.size.width).max(1.0);
+        let frac = (f32::from(event.position.x - track_bounds.origin.x) / track_w).clamp(0.0, 1.0);
+        if let Some(player) = self.ensure_video_player(video_id, path, init_muted, init_loop) {
+            let eff_dur = if player.duration > 0.0 {
+                player.duration
+            } else {
+                duration
+            };
+            player.seek_to(frac as f64 * eff_dur);
+            self.active_video_scrub = Some(ActiveVideoScrub {
+                video_id: video_id.to_string(),
+                track_bounds,
+                duration: eff_dur,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn video_scrub_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(scrub) = self.active_video_scrub.clone() else {
+            return;
+        };
+        if !event.dragging() {
+            self.active_video_scrub = None;
+            cx.notify();
+            return;
+        }
+        let track_w = f32::from(scrub.track_bounds.size.width).max(1.0);
+        let frac =
+            (f32::from(event.position.x - scrub.track_bounds.origin.x) / track_w).clamp(0.0, 1.0);
+        if let Some(player) = self.video_players.get_mut(&scrub.video_id) {
+            player.seek_to(frac as f64 * scrub.duration);
+        }
+        cx.notify();
+    }
+
+    pub fn video_scrub_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.active_video_scrub.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub fn set_toast(&mut self, msg: String, cx: &mut Context<Self>) {
         self.status_toast = Some((msg, Instant::now()));
         cx.notify();
@@ -830,11 +1025,13 @@ impl Render for ViewerView {
             .track_focus(&self.focus_handle)
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 this.diagram_mouse_move(event, cx);
+                this.video_scrub_mouse_move(event, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.diagram_mouse_up(cx);
+                    this.video_scrub_mouse_up(cx);
                 }),
             )
             .on_action(cx.listener(Self::on_toggle_sidebar))

@@ -153,11 +153,17 @@ pub fn render_sidebar(
                             if is_active { pal.text_heading } else { pal.text_primary },
                         ),
                         FileKind::Image => ("▣", pal.text_secondary, pal.text_secondary),
+                        FileKind::Video => (
+                            "▶",
+                            pal.text_link,
+                            if is_active { pal.text_heading } else { pal.text_primary },
+                        ),
                         FileKind::Other => ("·", pal.text_muted, pal.text_muted),
                     };
 
                     let badge = match row.kind {
                         FileKind::Svg => Some("SVG"),
+                        FileKind::Video => Some("VID"),
                         _ => None,
                     };
 
