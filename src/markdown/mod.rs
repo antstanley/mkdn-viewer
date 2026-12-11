@@ -583,7 +583,7 @@ impl<'a> EventCursor<'a> {
                             None
                         };
                         Block::ObsidianEmbed { target: src, alias }
-                    } else if crate::video::is_any_video_path(std::path::Path::new(&src)) {
+                    } else if crate::video::is_any_video_src(&src) {
                         let caption = if !title.is_empty() {
                             Some(title)
                         } else if !alt.is_empty() {
@@ -670,6 +670,14 @@ impl<'a> EventCursor<'a> {
                     flush_para(&mut current_inlines, &mut out_blocks);
                     if let Some(vid) = extract_html_video(&vid_buf) {
                         out_blocks.push(vid);
+                    }
+                }
+                Event::InlineHtml(html) if html.to_ascii_lowercase().contains("<img") => {
+                    let img_html = html.to_string();
+                    self.next();
+                    if let Some(img_block) = extract_html_img(&img_html) {
+                        flush_para(&mut current_inlines, &mut out_blocks);
+                        out_blocks.push(img_block);
                     }
                 }
                 Event::InlineHtml(html) if html.to_ascii_lowercase().contains("<iframe") => {
@@ -1029,7 +1037,7 @@ fn extract_html_video(html: &str) -> Option<Block> {
         let mut first_src: Option<String> = None;
         for m in source_re.find_iter(html) {
             if let Some(candidate) = extract_html_attr(m.as_str(), "src") {
-                if crate::video::is_native_video_path(std::path::Path::new(&candidate)) {
+                if crate::video::is_native_video_src(&candidate) {
                     src = Some(candidate);
                     break;
                 }

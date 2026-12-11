@@ -10,6 +10,7 @@ use crate::ui::diagram::{
 };
 use crate::ui::video_player::{VideoBlockOptions, render_video_card};
 use crate::ui::{ActiveDocument, ViewerView};
+use crate::video::VideoSource;
 
 pub fn render_content_pane(
     view: &ViewerView,
@@ -34,66 +35,79 @@ pub fn render_content_pane(
 
     let mut scroll_children: Vec<gpui::AnyElement> = Vec::new();
     match &view.document {
-        ActiveDocument::Markdown { path, parsed, .. } => {
-            let base_dir = path.parent().map(|p| p.to_path_buf());
-            let mut visited_embeds = HashSet::new();
-            visited_embeds.insert(path.clone());
-
-            // 1. Frontmatter properties card (index 0 when present — matches heading_indices offset)
-            if let Some(ref fm) = parsed.frontmatter {
-                scroll_children.push(wrap_centered(
-                    div()
-                        .w_full()
-                        .mb(px(scale.base * 1.4))
-                        .child(render_frontmatter_card(
-                            fm,
-                            view.frontmatter_expanded,
-                            pal,
-                            scale,
-                            cx,
-                        ))
-                        .into_any_element(),
-                ));
-            }
-
-            // 2. Document blocks as direct scroll children so `#anchor` jumps hit exact block indices!
-            let rctx = RenderCtx {
-                pal,
-                scale,
-                nested: false,
-                max_media_width: effective_col_w,
-                base_dir: base_dir.as_deref(),
-                file_tree: &view.file_tree,
-                active_file: view.active_file.as_deref(),
-                toggled_blocks: &view.toggled_blocks,
-                diagram_states: &view.diagram_states,
-                active_drag_id: view
-                    .active_diagram_drag
-                    .as_ref()
-                    .map(|d| d.diagram_id.as_str()),
-                video_players: &view.video_players,
-                copied_block_id: view.copied_block.as_ref().map(|(id, _)| id.as_str()),
-                visited_embeds: &visited_embeds,
-            };
-
-            for (idx, block) in parsed.blocks.iter().enumerate() {
-                let id_prefix = format!("b{idx}");
-                let is_first = idx == 0;
-                let block_el = render_block(block, &id_prefix, is_first, false, &rctx, cx);
-                scroll_children.push(wrap_centered(block_el));
-            }
-
-            // 3. Footnotes section
-            if !parsed.footnotes.is_empty() {
-                scroll_children.push(wrap_centered(render_footnotes(
-                    &parsed.footnotes,
-                    &rctx,
+        ActiveDocument::Markdown { path, raw, parsed, .. } => {
+            if view.show_raw {
+                scroll_children.push(wrap_centered(render_code_block_element(
+                    "raw-markdown-source",
+                    Some("markdown"),
+                    raw,
+                    pal,
+                    scale,
+                    view.copied_block.as_ref().map(|(id, _)| id.as_str()),
                     cx,
                 )));
-            }
+                scroll_children.push(div().h(px(80.0)).into_any_element());
+            } else {
+                let base_dir = path.parent().map(|p| p.to_path_buf());
+                let mut visited_embeds = HashSet::new();
+                visited_embeds.insert(path.clone());
 
-            // Comfortable bottom breathing room
-            scroll_children.push(div().h(px(80.0)).into_any_element());
+                // 1. Frontmatter properties card (index 0 when present — matches heading_indices offset)
+                if let Some(ref fm) = parsed.frontmatter {
+                    scroll_children.push(wrap_centered(
+                        div()
+                            .w_full()
+                            .mb(px(scale.base * 1.4))
+                            .child(render_frontmatter_card(
+                                fm,
+                                view.frontmatter_expanded,
+                                pal,
+                                scale,
+                                cx,
+                            ))
+                            .into_any_element(),
+                    ));
+                }
+
+                // 2. Document blocks as direct scroll children so `#anchor` jumps hit exact block indices!
+                let rctx = RenderCtx {
+                    pal,
+                    scale,
+                    nested: false,
+                    max_media_width: effective_col_w,
+                    base_dir: base_dir.as_deref(),
+                    file_tree: &view.file_tree,
+                    active_file: view.active_file.as_deref(),
+                    toggled_blocks: &view.toggled_blocks,
+                    diagram_states: &view.diagram_states,
+                    active_drag_id: view
+                        .active_diagram_drag
+                        .as_ref()
+                        .map(|d| d.diagram_id.as_str()),
+                    video_players: &view.video_players,
+                    copied_block_id: view.copied_block.as_ref().map(|(id, _)| id.as_str()),
+                    visited_embeds: &visited_embeds,
+                };
+
+                for (idx, block) in parsed.blocks.iter().enumerate() {
+                    let id_prefix = format!("b{idx}");
+                    let is_first = idx == 0;
+                    let block_el = render_block(block, &id_prefix, is_first, false, &rctx, cx);
+                    scroll_children.push(wrap_centered(block_el));
+                }
+
+                // 3. Footnotes section
+                if !parsed.footnotes.is_empty() {
+                    scroll_children.push(wrap_centered(render_footnotes(
+                        &parsed.footnotes,
+                        &rctx,
+                        cx,
+                    )));
+                }
+
+                // Comfortable bottom breathing room
+                scroll_children.push(div().h(px(80.0)).into_any_element());
+            }
         }
         ActiveDocument::Svg {
             path,
@@ -342,7 +356,7 @@ pub fn render_content_pane(
                     )
                     .child(render_video_card(
                         vid_id,
-                        Some(path),
+                        Some(VideoSource::Local(path.clone())),
                         &file_name,
                         None,
                         Some(&file_name),

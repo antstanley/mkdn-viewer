@@ -25,14 +25,15 @@ use crate::ui::diagram::{
     ActiveDiagramDrag, DiagramViewportState, MAX_ZOOM, MIN_ZOOM, clamp_pan, compute_fit_zoom,
     compute_initial_layout, resolve_effective_viewport,
 };
-use crate::ui::video_player::{ActiveVideoScrub, resolve_local_media_path};
-use crate::video::{InlineVideoPlayer, is_native_video_path};
+use crate::ui::video_player::{ActiveVideoScrub, resolve_video_source};
+use crate::video::{InlineVideoPlayer, VideoSource};
 use crate::watcher::FileWatcher;
 
 actions!(
     mkdn_viewer,
     [
         ToggleSidebar,
+        ToggleRawView,
         ToggleTheme,
         SetWidthNarrow,
         SetWidthRegular,
@@ -54,6 +55,7 @@ pub type PendingOpenQueue = Arc<Mutex<Vec<PathBuf>>>;
 pub enum ActiveDocument {
     Markdown {
         path: PathBuf,
+        raw: String,
         parsed: ParsedDocument,
         /// Maps heading slugs to child block index in the content container for `#anchor` jumps.
         heading_indices: HashMap<String, usize>,
@@ -87,6 +89,7 @@ pub struct ViewerView {
     pub theme_mode: ThemeMode,
     pub content_width: ContentWidth,
     pub sidebar_open: bool,
+    pub show_raw: bool,
     pub font_size: f32,
 
     pub file_tree: FileTree,
@@ -152,6 +155,7 @@ impl ViewerView {
             theme_mode,
             content_width,
             sidebar_open: !args.no_sidebar,
+            show_raw: false,
             // Webaloha typography guide recommends 16–18px body text; 17px sits right in the sweet spot.
             font_size: 17.0,
             file_tree,
@@ -312,6 +316,7 @@ impl ViewerView {
         }
 
         self.active_file = Some(canonical.clone());
+        self.show_raw = false;
         self.toggled_blocks.clear();
         self.diagram_states.clear();
         self.active_diagram_drag = None;
@@ -349,12 +354,12 @@ impl ViewerView {
                         {
                             let vid_id = format!("vid-b{idx}");
                             if !self.video_players.contains_key(&vid_id) {
-                                if let Some(resolved) =
-                                    resolve_local_media_path(src, base_dir, &self.file_tree.root)
+                                if let Some(source) =
+                                    resolve_video_source(src, base_dir, &self.file_tree.root)
                                 {
-                                    if is_native_video_path(&resolved) {
-                                        if let Ok(player) = InlineVideoPlayer::open(
-                                            &resolved,
+                                    if source.is_native_avfoundation() {
+                                        if let Ok(player) = InlineVideoPlayer::open_source(
+                                            &source,
                                             *muted,
                                             *loop_video,
                                             true,
@@ -368,6 +373,7 @@ impl ViewerView {
                     }
                     self.document = ActiveDocument::Markdown {
                         path: path.to_path_buf(),
+                        raw,
                         parsed,
                         heading_indices,
                     };
@@ -772,12 +778,12 @@ impl ViewerView {
     fn ensure_video_player(
         &mut self,
         video_id: &str,
-        path: &Path,
+        source: &VideoSource,
         init_muted: bool,
         init_loop: bool,
     ) -> Option<&mut InlineVideoPlayer> {
         if !self.video_players.contains_key(video_id) {
-            match InlineVideoPlayer::open(path, init_muted, init_loop, false) {
+            match InlineVideoPlayer::open_source(source, init_muted, init_loop, false) {
                 Ok(player) => {
                     self.video_players.insert(video_id.to_string(), player);
                 }
@@ -790,12 +796,12 @@ impl ViewerView {
     pub fn video_toggle_play(
         &mut self,
         video_id: &str,
-        path: &Path,
+        source: &VideoSource,
         init_muted: bool,
         init_loop: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(player) = self.ensure_video_player(video_id, path, init_muted, init_loop) {
+        if let Some(player) = self.ensure_video_player(video_id, source, init_muted, init_loop) {
             player.toggle_play();
             cx.notify();
         }
@@ -804,12 +810,12 @@ impl ViewerView {
     pub fn video_toggle_mute(
         &mut self,
         video_id: &str,
-        path: &Path,
+        source: &VideoSource,
         init_muted: bool,
         init_loop: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(player) = self.ensure_video_player(video_id, path, init_muted, init_loop) {
+        if let Some(player) = self.ensure_video_player(video_id, source, init_muted, init_loop) {
             player.toggle_mute();
             cx.notify();
         }
@@ -818,12 +824,12 @@ impl ViewerView {
     pub fn video_toggle_loop(
         &mut self,
         video_id: &str,
-        path: &Path,
+        source: &VideoSource,
         init_muted: bool,
         init_loop: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(player) = self.ensure_video_player(video_id, path, init_muted, init_loop) {
+        if let Some(player) = self.ensure_video_player(video_id, source, init_muted, init_loop) {
             player.toggle_loop();
             cx.notify();
         }
@@ -833,7 +839,7 @@ impl ViewerView {
     pub fn video_scrub_mouse_down(
         &mut self,
         video_id: &str,
-        path: &Path,
+        source: &VideoSource,
         event: &MouseDownEvent,
         track_bounds: Bounds<Pixels>,
         duration: f64,
@@ -843,7 +849,7 @@ impl ViewerView {
     ) {
         let track_w = f32::from(track_bounds.size.width).max(1.0);
         let frac = (f32::from(event.position.x - track_bounds.origin.x) / track_w).clamp(0.0, 1.0);
-        if let Some(player) = self.ensure_video_player(video_id, path, init_muted, init_loop) {
+        if let Some(player) = self.ensure_video_player(video_id, source, init_muted, init_loop) {
             let eff_dur = if player.duration > 0.0 {
                 player.duration
             } else {
@@ -951,6 +957,16 @@ impl ViewerView {
         cx.notify();
     }
 
+    fn on_toggle_raw_view(&mut self, _: &ToggleRawView, _: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.document, ActiveDocument::Markdown { .. }) {
+            self.show_raw = !self.show_raw;
+            cx.notify();
+        } else if let ActiveDocument::Svg { show_source, .. } = &mut self.document {
+            *show_source = !*show_source;
+            cx.notify();
+        }
+    }
+
     fn on_toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
         self.theme_mode = self.theme_mode.toggle();
         self.ensure_svg_rendered_for_theme();
@@ -1035,6 +1051,7 @@ impl Render for ViewerView {
                 }),
             )
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_raw_view))
             .on_action(cx.listener(Self::on_toggle_theme))
             .on_action(cx.listener(Self::on_set_width_narrow))
             .on_action(cx.listener(Self::on_set_width_regular))

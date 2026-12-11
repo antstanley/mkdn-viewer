@@ -6,11 +6,19 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::remote::is_remote_url;
 use crate::theme::{ThemePalette, TypeScale};
 use crate::ui::ViewerView;
 use crate::video::{
-    InlineVideoPlayer, format_timestamp, is_native_video_path, probe_video_preview,
+    InlineVideoPlayer, VideoPreview, VideoSource, format_timestamp, probe_video_preview,
 };
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub enum VideoPoster {
+    Local(PathBuf),
+    Remote(String),
+}
 
 #[derive(Clone, Debug)]
 pub struct ActiveVideoScrub {
@@ -26,17 +34,17 @@ pub struct VideoBlockOptions {
     pub max_stage_height: f32,
 }
 
-/// Renders an inline or standalone local video player with:
-/// - Auto-generated first-frame preview thumbnail before playback starts
+/// Renders an inline or standalone local/remote video player with:
+/// - Auto-generated first-frame preview thumbnail for local files (or remote HTTPS poster)
 /// - Zero-copy Metal NV12 hardware video frames via `gpui::surface(...)` during playback
 /// - Play/Pause, click-and-drag scrub bar, live timestamp, Mute, Loop, and external Open button
 /// - Clean fallback media card for non-AVFoundation containers (e.g. `.webm`, `.mkv`)
 #[allow(clippy::too_many_arguments)]
 pub fn render_video_card(
     video_id: &str,
-    resolved_path: Option<&Path>,
+    source: Option<VideoSource>,
     raw_src: &str,
-    poster_path: Option<&Path>,
+    poster: Option<VideoPoster>,
     caption: Option<&str>,
     opts: VideoBlockOptions,
     player: Option<&InlineVideoPlayer>,
@@ -45,7 +53,7 @@ pub fn render_video_card(
     sc: TypeScale,
     cx: &mut Context<ViewerView>,
 ) -> AnyElement {
-    let Some(path) = resolved_path else {
+    let Some(source) = source else {
         return div()
             .id(SharedString::from(format!("missing-vid-{video_id}")))
             .flex()
@@ -66,23 +74,22 @@ pub fn render_video_card(
             .into_any_element();
     };
 
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| raw_src.to_string());
+    let file_name = source.display_name();
     let title_label = caption
         .filter(|c| !c.trim().is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| file_name.clone());
 
     // Fallback media card for WebM / MKV / non-AVFoundation containers
-    if !is_native_video_path(path) {
-        let ext_badge = path
-            .extension()
+    if !source.is_native_avfoundation() {
+        let ext_badge = raw_src
+            .split(['?', '#'])
+            .next()
+            .and_then(|s| Path::new(s).extension())
             .and_then(|e| e.to_str())
             .map(str::to_ascii_uppercase)
             .unwrap_or_else(|| "VIDEO".to_string());
-        let open_path = path.to_path_buf();
+        let open_url = source.open_url_string();
 
         return div()
             .flex()
@@ -134,7 +141,7 @@ pub fn render_video_card(
                             .text_size(px((sc.sm - 1.5).max(12.0)))
                             .text_color(pal.text_muted)
                             .child(
-                                "Inline hardware playback supports MP4, MOV, and M4V. Open externally to play this format.",
+                                "Inline hardware playback supports MP4, MOV, M4V, and HLS. Open externally to play this format.",
                             ),
                     ),
             )
@@ -154,25 +161,34 @@ pub fn render_video_card(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_heading)
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        if let Ok(url) = url::Url::from_file_path(&open_path) {
-                            cx.open_url(url.as_str());
+                        if let Some(ref u) = open_url {
+                            cx.open_url(u);
                         }
                     }))
-                    .child("Open in Player →"),
+                    .child(if source.is_remote() {
+                        "Open in Browser →"
+                    } else {
+                        "Open in Player →"
+                    }),
             )
             .into_any_element();
     }
 
-    // Native AVFoundation inline player (MP4 / MOV / M4V)
-    let preview = match player {
-        Some(p) => Ok(p.preview.clone()),
-        None => probe_video_preview(path),
+    // Native AVFoundation inline player (local MP4/MOV/M4V or remote HTTPS stream)
+    let preview: Result<Arc<VideoPreview>, String> = match (player, &source) {
+        (Some(p), _) => Ok(p.preview.clone()),
+        (None, VideoSource::Local(p)) => probe_video_preview(p).map_err(|e| e.to_string()),
+        (None, VideoSource::Remote(_)) => Ok(Arc::new(VideoPreview {
+            thumbnail: None,
+            width: 1280.0,
+            height: 720.0,
+            duration_secs: 0.0,
+        })),
     };
 
     let Ok(preview) = preview else {
         let err_msg = preview
             .err()
-            .map(|e| e.to_string())
             .unwrap_or_else(|| "Unable to decode video".to_string());
         return div()
             .p_4()
@@ -215,12 +231,13 @@ pub fn render_video_card(
     let vid_id_mute = video_id.to_string();
     let vid_id_loop = video_id.to_string();
 
-    let path_stage = path.to_path_buf();
-    let path_play = path.to_path_buf();
-    let path_scrub = path.to_path_buf();
-    let path_mute = path.to_path_buf();
-    let path_loop = path.to_path_buf();
-    let path_open = path.to_path_buf();
+    let src_stage = source.clone();
+    let src_play = source.clone();
+    let src_scrub = source.clone();
+    let src_mute = source.clone();
+    let src_loop = source.clone();
+    let open_url_ext = source.open_url_string();
+    let is_remote = source.is_remote();
 
     let init_muted = opts.muted;
     let init_loop = opts.loop_video;
@@ -231,11 +248,17 @@ pub fn render_video_card(
             .size_full()
             .object_fit(ObjectFit::Contain)
             .into_any_element()
-    } else if let Some(poster) = poster_path.filter(|p| p.is_file()) {
-        img(poster.to_path_buf())
-            .size_full()
-            .object_fit(ObjectFit::Contain)
-            .into_any_element()
+    } else if let Some(poster) = poster {
+        match poster {
+            VideoPoster::Local(p) => img(p)
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            VideoPoster::Remote(u) => img(SharedString::from(u))
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+        }
     } else if let Some(thumb) = preview.thumbnail.clone() {
         img(thumb)
             .size_full()
@@ -247,10 +270,15 @@ pub fn render_video_card(
             .items_center()
             .justify_center()
             .size_full()
+            .pt(px(84.0))
             .font_family(pal.ui_font)
             .text_size(px(sc.sm))
-            .text_color(pal.text_muted)
-            .child("Click Play to start video")
+            .text_color(gpui::rgb(0x9BA69E))
+            .child(if is_remote {
+                "HTTPS Video Stream · Click Play"
+            } else {
+                "Click Play to start video"
+            })
             .into_any_element()
     };
 
@@ -306,12 +334,16 @@ pub fn render_video_card(
                                 .flex_shrink_0()
                                 .text_size(px((sc.sm - 2.0).max(11.5)))
                                 .text_color(pal.text_muted)
-                                .child(format!(
-                                    "{:.0} × {:.0} · {}",
-                                    preview.width,
-                                    preview.height,
-                                    format_timestamp(duration)
-                                )),
+                                .child(if is_remote && duration <= 0.01 {
+                                    "HTTPS Stream".to_string()
+                                } else {
+                                    format!(
+                                        "{:.0} × {:.0} · {}",
+                                        preview.width,
+                                        preview.height,
+                                        format_timestamp(duration)
+                                    )
+                                }),
                         ),
                 )
                 .child(
@@ -329,8 +361,8 @@ pub fn render_video_card(
                         .text_size(px(btn_font))
                         .text_color(pal.text_secondary)
                         .on_click(cx.listener(move |_, _, _, cx| {
-                            if let Ok(url) = url::Url::from_file_path(&path_open) {
-                                cx.open_url(url.as_str());
+                            if let Some(ref u) = open_url_ext {
+                                cx.open_url(u);
                             }
                         }))
                         .child("Open ↗"),
@@ -347,7 +379,7 @@ pub fn render_video_card(
                 .bg(stage_bg)
                 .overflow_hidden()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.video_toggle_play(&vid_id_stage, &path_stage, init_muted, init_loop, cx);
+                    this.video_toggle_play(&vid_id_stage, &src_stage, init_muted, init_loop, cx);
                 }))
                 .child(stage_visual)
                 // Clean centered play badge when paused (hidden while playing)
@@ -423,7 +455,7 @@ pub fn render_video_card(
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.video_toggle_play(
                                 &vid_id_play,
-                                &path_play,
+                                &src_play,
                                 init_muted,
                                 init_loop,
                                 cx,
@@ -461,7 +493,7 @@ pub fn render_video_card(
                                 let bounds = scrub_bounds_down.get();
                                 this.video_scrub_mouse_down(
                                     &vid_id_scrub,
-                                    &path_scrub,
+                                    &src_scrub,
                                     event,
                                     bounds,
                                     duration,
@@ -547,7 +579,7 @@ pub fn render_video_card(
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.video_toggle_mute(
                                 &vid_id_mute,
-                                &path_mute,
+                                &src_mute,
                                 init_muted,
                                 init_loop,
                                 cx,
@@ -585,7 +617,7 @@ pub fn render_video_card(
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.video_toggle_loop(
                                 &vid_id_loop,
-                                &path_loop,
+                                &src_loop,
                                 init_muted,
                                 init_loop,
                                 cx,
@@ -688,6 +720,30 @@ pub fn render_video_embed_card(
                 .child("Open in Browser →"),
         )
         .into_any_element()
+}
+
+/// Resolves a local relative/workspace path or remote HTTPS URL into a `VideoSource`.
+pub fn resolve_video_source(
+    src: &str,
+    base_dir: Option<&Path>,
+    tree_root: &Path,
+) -> Option<VideoSource> {
+    if is_remote_url(src) {
+        return Some(VideoSource::Remote(src.trim().to_string()));
+    }
+    resolve_local_media_path(src, base_dir, tree_root).map(VideoSource::Local)
+}
+
+/// Resolves a local path or remote HTTPS URL into a `VideoPoster`.
+pub fn resolve_video_poster(
+    src: &str,
+    base_dir: Option<&Path>,
+    tree_root: &Path,
+) -> Option<VideoPoster> {
+    if is_remote_url(src) {
+        return Some(VideoPoster::Remote(src.trim().to_string()));
+    }
+    resolve_local_media_path(src, base_dir, tree_root).map(VideoPoster::Local)
 }
 
 /// Resolves a local relative or workspace-relative media path (video or poster image).

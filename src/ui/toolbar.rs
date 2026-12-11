@@ -29,12 +29,15 @@ pub fn render_toolbar(
         }
         ActiveDocument::Svg { .. } => Some("SVG Vector".to_string()),
         ActiveDocument::Image { .. } => Some("Image".to_string()),
+        ActiveDocument::Video { .. } => Some("Video".to_string()),
         _ => None,
     };
 
     let sidebar_open = view.sidebar_open;
     let active_width = view.content_width;
     let theme_mode = view.theme_mode;
+    let is_markdown = matches!(view.document, ActiveDocument::Markdown { .. });
+    let show_raw = view.show_raw;
 
     div()
         .id("top-toolbar")
@@ -119,13 +122,101 @@ pub fn render_toolbar(
                         }),
                 ),
         )
-        // Right cluster: Width segmented control + Font style toggle + Theme toggle
+        // Right cluster: Rendered/Raw toggle + Width segmented control + Theme toggle
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
+                // Rendered | Raw Markdown toggle pill (⌘E)
+                .when(is_markdown, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .p(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(pal.sidebar_bg)
+                            .border_1()
+                            .border_color(pal.border)
+                            .child(
+                                div()
+                                    .id("btn-view-rendered")
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(2.5))
+                                    .rounded(px(4.0))
+                                    .bg(if !show_raw {
+                                        pal.surface_card
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .text_color(if !show_raw {
+                                        pal.text_heading
+                                    } else {
+                                        pal.text_muted
+                                    })
+                                    .font_weight(if !show_raw {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .hover(|s| {
+                                        if !show_raw {
+                                            s
+                                        } else {
+                                            s.bg(pal.surface_hover).text_color(pal.text_primary)
+                                        }
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.show_raw {
+                                            this.show_raw = false;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("Preview"),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-view-raw")
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(2.5))
+                                    .rounded(px(4.0))
+                                    .bg(if show_raw {
+                                        pal.surface_card
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .text_color(if show_raw {
+                                        pal.text_heading
+                                    } else {
+                                        pal.text_muted
+                                    })
+                                    .font_weight(if show_raw {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .hover(|s| {
+                                        if show_raw {
+                                            s
+                                        } else {
+                                            s.bg(pal.surface_hover).text_color(pal.text_primary)
+                                        }
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if !this.show_raw {
+                                            this.show_raw = true;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("Raw"),
+                            ),
+                    )
+                })
                 // Width segmented control: 80 | 100 | 120 | Full
                 .child(
                     div()

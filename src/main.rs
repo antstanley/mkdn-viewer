@@ -5,6 +5,7 @@ mod frontmatter;
 mod highlight;
 mod markdown;
 mod mermaid;
+mod remote;
 mod svg_render;
 mod theme;
 mod ui;
@@ -23,7 +24,8 @@ use url::Url;
 use cli::CliArgs;
 use ui::{
     OpenFile, PendingOpenQueue, QuitApp, ReloadFile, SetWidthFull, SetWidthNarrow, SetWidthRegular,
-    SetWidthWide, ToggleSidebar, ToggleTheme, ViewerView, ZoomIn, ZoomOut, ZoomReset,
+    SetWidthWide, ToggleRawView, ToggleSidebar, ToggleTheme, ViewerView, ZoomIn, ZoomOut,
+    ZoomReset,
 };
 
 fn decode_macos_url(raw: &str) -> Option<PathBuf> {
@@ -51,7 +53,7 @@ fn main() {
 
     let pending_opens: PendingOpenQueue = Arc::new(Mutex::new(Vec::new()));
 
-    let app = application();
+    let app = application().with_http_client(Arc::new(remote::NsUrlSessionHttpClient::new()));
 
     // Handle macOS Finder double-click, "Open With", `open -a MkdnViewer`, and Dock drop URLs
     {
@@ -113,6 +115,7 @@ fn register_keybindings_and_menus(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-\\", ToggleSidebar, None),
+        KeyBinding::new("cmd-e", ToggleRawView, None),
         KeyBinding::new("cmd-shift-t", ToggleTheme, None),
         KeyBinding::new("cmd-1", SetWidthNarrow, None),
         KeyBinding::new("cmd-2", SetWidthRegular, None),
@@ -145,6 +148,7 @@ fn register_keybindings_and_menus(cx: &mut App) {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
+                MenuItem::action("Toggle Raw Markdown", ToggleRawView),
                 MenuItem::separator(),
                 MenuItem::action("Narrow Width (80 chars)", SetWidthNarrow),
                 MenuItem::action("Regular Width (100 chars)", SetWidthRegular),

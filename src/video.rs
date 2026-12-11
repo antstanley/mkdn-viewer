@@ -32,6 +32,59 @@ unsafe extern "C" {
     fn CACurrentMediaTime() -> f64;
 }
 
+/// Local file path or remote HTTPS URL for video playback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VideoSource {
+    Local(PathBuf),
+    Remote(String),
+}
+
+impl VideoSource {
+    pub fn is_remote(&self) -> bool {
+        matches!(self, Self::Remote(_))
+    }
+
+    pub fn display_name(&self) -> String {
+        match self {
+            Self::Local(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| p.display().to_string()),
+            Self::Remote(url) => {
+                let without_q = url.split(['?', '#']).next().unwrap_or(url);
+                without_q
+                    .rsplit('/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| url.clone())
+            }
+        }
+    }
+
+    pub fn open_url_string(&self) -> Option<String> {
+        match self {
+            Self::Local(p) => url::Url::from_file_path(p).ok().map(|u| u.to_string()),
+            Self::Remote(u) => Some(u.clone()),
+        }
+    }
+
+    pub fn is_native_avfoundation(&self) -> bool {
+        match self {
+            Self::Local(p) => is_native_video_path(p),
+            Self::Remote(u) => is_native_video_src(u) || !is_fallback_video_src(u),
+        }
+    }
+}
+
+fn extension_of_src(src: &str) -> Option<String> {
+    let clean = src.split(['?', '#']).next().unwrap_or(src);
+    Path::new(clean)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+}
+
 /// Video extensions natively decoded on Apple Silicon via AVFoundation + VideoToolbox.
 pub fn is_native_video_path(path: &Path) -> bool {
     matches!(
@@ -43,20 +96,25 @@ pub fn is_native_video_path(path: &Path) -> bool {
     )
 }
 
-/// Video extensions rendered as clean fallback media cards (open in external player).
-pub fn is_fallback_video_path(path: &Path) -> bool {
+/// True for native AVFoundation local files OR remote HTTPS MP4/MOV/M4V/HLS streams.
+pub fn is_native_video_src(src: &str) -> bool {
     matches!(
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
+        extension_of_src(src).as_deref(),
+        Some("mp4" | "mov" | "m4v" | "m3u8")
+    )
+}
+
+/// Video extensions rendered as clean fallback media cards (open in external player).
+pub fn is_fallback_video_src(src: &str) -> bool {
+    matches!(
+        extension_of_src(src).as_deref(),
         Some("webm" | "mkv" | "avi" | "ogv" | "flv" | "wmv")
     )
 }
 
-/// True for any video file path (native AVFoundation or fallback container).
-pub fn is_any_video_path(path: &Path) -> bool {
-    is_native_video_path(path) || is_fallback_video_path(path)
+/// True for any video file path or URL (native AVFoundation or fallback container).
+pub fn is_any_video_src(src: &str) -> bool {
+    is_native_video_src(src) || is_fallback_video_src(src)
 }
 
 /// Formats seconds as `m:ss` (or `h:mm:ss` when >= 1 hour).
@@ -260,16 +318,34 @@ pub struct InlineVideoPlayer {
 }
 
 impl InlineVideoPlayer {
-    pub fn open(
-        path: &Path,
+    pub fn open_source(
+        source: &VideoSource,
         initial_muted: bool,
         initial_loop: bool,
         autoplay: bool,
     ) -> Result<Self> {
-        let preview = probe_video_preview(path)?;
-        let path_str = path.to_string_lossy();
-        let ns_path = NSString::from_str(&path_str);
-        let url = NSURL::fileURLWithPath(&ns_path);
+        let (url, preview) = match source {
+            VideoSource::Local(path) => {
+                let preview = probe_video_preview(path)?;
+                let path_str = path.to_string_lossy();
+                let ns_path = NSString::from_str(&path_str);
+                (NSURL::fileURLWithPath(&ns_path), preview)
+            }
+            VideoSource::Remote(raw_url) => {
+                let ns_url_str = NSString::from_str(raw_url);
+                let url = NSURL::URLWithString(&ns_url_str)
+                    .ok_or_else(|| anyhow!("invalid remote video URL: {raw_url}"))?;
+                // Avoid blocking the UI thread with synchronous network metadata probing;
+                // `poll_frame` updates duration & aspect ratio once AVPlayerItem buffers.
+                let preview = Arc::new(VideoPreview {
+                    thumbnail: None,
+                    width: 1280.0,
+                    height: 720.0,
+                    duration_secs: 0.0,
+                });
+                (url, preview)
+            }
+        };
 
         let mtm = MainThreadMarker::new()
             .ok_or_else(|| anyhow!("AVPlayer must be initialized on the macOS main thread"))?;
@@ -322,6 +398,16 @@ impl InlineVideoPlayer {
             duration,
             scrub_pull_retries: if autoplay { 10 } else { 0 },
         })
+    }
+
+    #[cfg(test)]
+    pub fn open(
+        path: &Path,
+        initial_muted: bool,
+        initial_loop: bool,
+        autoplay: bool,
+    ) -> Result<Self> {
+        Self::open_source(&VideoSource::Local(path.to_path_buf()), initial_muted, initial_loop, autoplay)
     }
 
     pub fn needs_fast_tick(&self) -> bool {
@@ -409,7 +495,22 @@ impl InlineVideoPlayer {
                         .output
                         .copyPixelBufferForItemTime_itemTimeForDisplay(item_time, ptr::null_mut())
                     {
-                        self.current_frame = Some(buf.into());
+                        let cf_buf: CFRetained<CVPixelBuffer> = buf.into();
+                        let fw = objc2_core_video::CVPixelBufferGetWidth(&cf_buf) as f32;
+                        let fh = objc2_core_video::CVPixelBufferGetHeight(&cf_buf) as f32;
+                        if fw > 1.0
+                            && fh > 1.0
+                            && ((fw - self.preview.width).abs() > 1.0
+                                || (fh - self.preview.height).abs() > 1.0)
+                        {
+                            self.preview = Arc::new(VideoPreview {
+                                thumbnail: self.preview.thumbnail.clone(),
+                                width: fw,
+                                height: fh,
+                                duration_secs: self.duration,
+                            });
+                        }
+                        self.current_frame = Some(cf_buf);
                         changed = true;
                     }
                 } else if self.current_frame.is_none() {
@@ -513,9 +614,12 @@ mod tests {
         assert!(is_native_video_path(Path::new("Screen Recording.MOV")));
         assert!(is_native_video_path(Path::new("clip.m4v")));
         assert!(!is_native_video_path(Path::new("clip.webm")));
-        assert!(is_fallback_video_path(Path::new("clip.webm")));
-        assert!(is_fallback_video_path(Path::new("movie.mkv")));
-        assert!(!is_any_video_path(Path::new("photo.webp")));
+        assert!(is_fallback_video_src("clip.webm"));
+        assert!(is_fallback_video_src("movie.mkv"));
+        assert!(!is_any_video_src("photo.webp"));
+        assert!(is_native_video_src("https://cdn.example.com/demo.mp4?token=abc"));
+        assert!(is_native_video_src("https://cdn.example.com/live/stream.m3u8"));
+        assert!(is_fallback_video_src("https://cdn.example.com/clip.webm#t=10"));
     }
 
     #[test]

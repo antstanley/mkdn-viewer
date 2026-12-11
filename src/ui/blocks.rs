@@ -19,9 +19,10 @@ use crate::ui::diagram::{
     resolve_effective_viewport,
 };
 use crate::ui::video_player::{
-    VideoBlockOptions, render_video_card, render_video_embed_card, resolve_local_media_path,
+    VideoBlockOptions, render_video_card, render_video_embed_card, resolve_video_poster,
+    resolve_video_source,
 };
-use crate::video::InlineVideoPlayer;
+use crate::video::{InlineVideoPlayer, VideoSource};
 
 pub struct RenderCtx<'a> {
     pub pal: &'a ThemePalette,
@@ -471,19 +472,19 @@ pub fn render_block(
             let mt = if ctx.nested || is_first { 0.0 } else { sc.block_top };
             let mb = if ctx.nested && is_last { 0.0 } else { sc.block_bottom };
             let vid_id = format!("vid-{id_prefix}");
-            let resolved = resolve_local_media_path(src, ctx.base_dir, &ctx.file_tree.root);
-            let poster_path = poster
+            let source = resolve_video_source(src, ctx.base_dir, &ctx.file_tree.root);
+            let poster_val = poster
                 .as_deref()
-                .and_then(|p| resolve_local_media_path(p, ctx.base_dir, &ctx.file_tree.root));
+                .and_then(|p| resolve_video_poster(p, ctx.base_dir, &ctx.file_tree.root));
             div()
                 .w_full()
                 .mt(px(mt))
                 .mb(px(mb))
                 .child(render_video_card(
                     &vid_id,
-                    resolved.as_deref(),
+                    source,
                     src,
-                    poster_path.as_deref(),
+                    poster_val,
                     caption.as_deref(),
                     VideoBlockOptions {
                         muted: *muted,
@@ -1114,11 +1115,45 @@ fn render_image_block(
             .object_fit(ObjectFit::Contain)
             .into_any_element()
     } else if is_remote {
-        img(SharedString::from(src.to_string()))
+        let remote_url = src.to_string();
+        let err_bg = pal.surface_code;
+        let err_border = pal.border;
+        let err_muted = pal.text_muted;
+        let ui_font = pal.ui_font;
+        let sm_size = sc.sm;
+        img(SharedString::from(remote_url.clone()))
             .max_w_full()
             .max_h(px(560.0))
             .rounded(px(6.0))
             .object_fit(ObjectFit::Contain)
+            .with_loading(move || {
+                div()
+                    .px_4()
+                    .py_3()
+                    .rounded(px(6.0))
+                    .bg(err_bg)
+                    .border_1()
+                    .border_color(err_border)
+                    .font_family(ui_font)
+                    .text_size(px(sm_size))
+                    .text_color(err_muted)
+                    .child("Loading remote image…")
+                    .into_any_element()
+            })
+            .with_fallback(move || {
+                div()
+                    .px_4()
+                    .py_3()
+                    .rounded(px(6.0))
+                    .bg(err_bg)
+                    .border_1()
+                    .border_color(err_border)
+                    .font_family(ui_font)
+                    .text_size(px(sm_size))
+                    .text_color(err_muted)
+                    .child(format!("Could not load remote image: {remote_url}"))
+                    .into_any_element()
+            })
             .into_any_element()
     } else {
         div()
@@ -1200,7 +1235,7 @@ fn render_obsidian_embed(
             let vid_id = format!("vid-emb-{id_prefix}");
             render_video_card(
                 &vid_id,
-                Some(&path),
+                Some(VideoSource::Local(path)),
                 target,
                 None,
                 alias,

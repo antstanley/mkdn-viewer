@@ -27,6 +27,10 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
   - **Interactive Zoom & Pan**: Click-and-drag to pan in 2D, pinch on the trackpad or hold `⌘+Scroll` to zoom (`10%–400%`) centered on the cursor, double-click to toggle **100% ↔ Fit**, or use the header `− / 100% / +`, **Fit**, and **Expand** controls. Diagrams stay vector-sharp at any magnification via Retina tile rasterization directly from `usvg::Tree`.
 - **Full SVG Vector Rendering**
   - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation and interactive zoom & pan for standalone `.svg` files. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.
+- **Raw Markdown View Toggle (`⌘E`)**
+  - Instantly switch between **Preview** and syntax-highlighted **Raw** Markdown source (with line numbers and one-click **Copy**) from the toolbar or with `⌘E`.
+- **Remote HTTPS Assets**
+  - Native macOS `NSURLSession` HTTP client integrated into GPUI for async loading of remote `https://` PNG, JPEG, WebP, GIF, and SVG images (including badges and `<img src="https://...">`), plus direct `AVPlayer` HTTPS video streaming for `<video src="https://...">` and remote poster thumbnails.
 - **Native Hardware-Accelerated Inline Video (Apple Silicon)**
   - Zero-copy **AVFoundation + VideoToolbox** playback straight into GPUI's Metal NV12 surface (`gpui::surface`) with **zero external FFmpeg/WebView dependencies**.
   - Works for HTML `<video>` / `<source>` tags, Markdown `![caption](clip.mp4)` links, Obsidian `![[demo.mov]]` embeds, and standalone `.mp4` / `.mov` / `.m4v` files in the sidebar.
@@ -71,6 +75,7 @@ You can also associate it via Finder: right-click any `.md` file → **Get Info*
 | Shortcut | Action |
 | :--- | :--- |
 | `⌘B` or `⌘\` | Toggle file tree sidebar |
+| `⌘E` | Toggle Preview ↔ Raw Markdown (or SVG Vector ↔ XML) |
 | `⌘1` / `⌘2` / `⌘3` / `⌘4` | Switch width: Narrow (`80ch`) / Regular (`100ch`) / Wide (`120ch`) / Full |
 | `⌘⇧T` | Toggle Paper · HB2 (Light) ↔ Blackboard · Chalk (Dark) |
 | `⌘O` | Open file or folder |
