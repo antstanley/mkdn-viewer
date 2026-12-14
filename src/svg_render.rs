@@ -454,7 +454,7 @@ pub fn clear_svg_cache() {
 }
 
 /// Compiles an SVG file directly into a multi-resolution Apple `.icns` icon bundle (16px to 1024px)
-/// using PNG-encoded ICNS entries — zero external icon tools required.
+/// using the system icon compiler for Finder-compatible small representations.
 pub fn build_macos_icns(input_svg: &Path, output_icns: &Path) -> Result<()> {
     let bytes = std::fs::read(input_svg)
         .with_context(|| format!("failed to read {}", input_svg.display()))?;
@@ -470,52 +470,41 @@ pub fn build_macos_icns(input_svg: &Path, output_icns: &Path) -> Result<()> {
         .map_err(|e| anyhow!("SVG parse error: {e}"))?;
     let sz = tree.size();
 
-    // Standard Apple ICNS PNG icon types covering 1x and Retina 2x sizes
-    let entries: &[(&[u8; 4], u32)] = &[
-        (b"icp4", 16),
-        (b"icp5", 32),
-        (b"ic11", 32),
-        (b"icp6", 64),
-        (b"ic12", 64),
-        (b"ic07", 128),
-        (b"ic08", 256),
-        (b"ic13", 256),
-        (b"ic09", 512),
-        (b"ic14", 512),
-        (b"ic10", 1024),
-    ];
-
-    let mut chunks: Vec<(&[u8; 4], Vec<u8>)> = Vec::with_capacity(entries.len());
-    for &(tag, size_px) in entries {
-        let scale = (size_px as f32 / sz.width()).min(size_px as f32 / sz.height());
-        let mut pixmap = Pixmap::new(size_px, size_px)
-            .ok_or_else(|| anyhow!("failed to allocate {size_px}px icon pixmap"))?;
-        let tx = (size_px as f32 - sz.width() * scale) * 0.5;
-        let ty = (size_px as f32 - sz.height() * scale) * 0.5;
-        let transform = Transform::from_scale(scale, scale).post_translate(tx, ty);
-        resvg::render(&tree, transform, &mut pixmap.as_mut());
-        let png = pixmap
-            .encode_png()
-            .map_err(|e| anyhow!("PNG encode failed for {size_px}px: {e}"))?;
-        chunks.push((tag, png));
+    let temp = tempfile::tempdir()?;
+    let iconset = temp.path().join("AppIcon.iconset");
+    std::fs::create_dir(&iconset)?;
+    for points in [16u32, 32, 128, 256, 512] {
+        for (factor, suffix) in [(1, ""), (2, "@2x")] {
+            let size_px = points * factor;
+            let scale = (size_px as f32 / sz.width()).min(size_px as f32 / sz.height());
+            let mut pixmap = Pixmap::new(size_px, size_px)
+                .ok_or_else(|| anyhow!("failed to allocate {size_px}px icon pixmap"))?;
+            let tx = (size_px as f32 - sz.width() * scale) * 0.5;
+            let ty = (size_px as f32 - sz.height() * scale) * 0.5;
+            let transform = Transform::from_scale(scale, scale).post_translate(tx, ty);
+            resvg::render(&tree, transform, &mut pixmap.as_mut());
+            let png = pixmap
+                .encode_png()
+                .map_err(|e| anyhow!("PNG encode failed for {size_px}px: {e}"))?;
+            let name = format!("icon_{points}x{points}{suffix}.png");
+            std::fs::write(iconset.join(name), png)?;
+        }
     }
 
-    let total_len: u32 = 8 + chunks
-        .iter()
-        .map(|(_, png)| 8 + png.len() as u32)
-        .sum::<u32>();
-    let mut out = Vec::with_capacity(total_len as usize);
-    out.extend_from_slice(b"icns");
-    out.extend_from_slice(&total_len.to_be_bytes());
-    for (tag, png) in chunks {
-        let chunk_len = 8 + png.len() as u32;
-        out.extend_from_slice(tag);
-        out.extend_from_slice(&chunk_len.to_be_bytes());
-        out.extend_from_slice(&png);
+    // Finder can misread raw PNGs in the 16- and 32-point non-Retina slots.
+    let result = std::process::Command::new("/usr/bin/iconutil")
+        .args(["-c", "icns", "-o"])
+        .arg(output_icns)
+        .arg(&iconset)
+        .output()
+        .context("failed to launch iconutil")?;
+    if !result.status.success() {
+        return Err(anyhow!(
+            "iconutil failed for {}: {}",
+            output_icns.display(),
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
     }
-
-    std::fs::write(output_icns, out)
-        .with_context(|| format!("failed to write {}", output_icns.display()))?;
     Ok(())
 }
 
