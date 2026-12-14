@@ -348,8 +348,9 @@ pub fn render_svg_bytes(
 
 /// Loads and renders an `.svg` / `.svgz` file from disk.
 pub fn render_svg_file(path: &Path, theme: ThemeMode) -> Result<Arc<RenderedSvg>> {
-    let bytes =
-        std::fs::read(path).with_context(|| format!("failed to read SVG {}", path.display()))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut crate::file_input::open(path)?, &mut bytes)
+        .with_context(|| format!("failed to read SVG {}", path.display()))?;
     render_svg_bytes(&bytes, theme, path.parent())
 }
 

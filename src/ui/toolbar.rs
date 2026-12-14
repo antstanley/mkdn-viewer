@@ -216,59 +216,58 @@ pub fn render_toolbar(
                                     .child("Raw"),
                             ),
                     )
-                })
-                // Width segmented control: 80 | 100 | 120 | Full
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .p(px(2.0))
-                        .rounded(px(6.0))
-                        .bg(pal.sidebar_bg)
-                        .border_1()
-                        .border_color(pal.border)
-                        .children(ContentWidth::ALL.into_iter().map(|w| {
-                            let is_active = w == active_width;
-                            div()
-                                .id(gpui::SharedString::from(format!("width-{}", w.short_label())))
-                                .cursor_pointer()
-                                .px(px(7.0))
-                                .py(px(2.5))
-                                .rounded(px(4.0))
-                                .bg(if is_active {
-                                    pal.surface_card
-                                } else {
-                                    gpui::transparent_black()
-                                })
-                                .text_color(if is_active {
-                                    pal.text_heading
-                                } else {
-                                    pal.text_muted
-                                })
-                                .font_weight(if is_active {
-                                    gpui::FontWeight::SEMIBOLD
-                                } else {
-                                    gpui::FontWeight::NORMAL
-                                })
-                                .hover(|s| {
-                                    if is_active {
-                                        s
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .p(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(pal.sidebar_bg)
+                            .border_1()
+                            .border_color(pal.border)
+                            .children(ContentWidth::ALL.into_iter().map(|w| {
+                                let is_active = w == active_width;
+                                div()
+                                    .id(gpui::SharedString::from(format!("width-{}", w.short_label())))
+                                    .cursor_pointer()
+                                    .px(px(7.0))
+                                    .py(px(2.5))
+                                    .rounded(px(4.0))
+                                    .bg(if is_active {
+                                        pal.surface_card
                                     } else {
-                                        s.bg(pal.surface_hover).text_color(pal.text_primary)
-                                    }
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.content_width = w;
-                                    cx.notify();
-                                }))
-                                .child(if w == ContentWidth::Full {
-                                    "Full".to_string()
-                                } else {
-                                    format!("{}ch", w.short_label())
-                                })
-                        })),
-                )
+                                        gpui::transparent_black()
+                                    })
+                                    .text_color(if is_active {
+                                        pal.text_heading
+                                    } else {
+                                        pal.text_muted
+                                    })
+                                    .font_weight(if is_active {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .hover(|s| {
+                                        if is_active {
+                                            s
+                                        } else {
+                                            s.bg(pal.surface_hover).text_color(pal.text_primary)
+                                        }
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.content_width = w;
+                                        cx.notify();
+                                    }))
+                                    .child(if w == ContentWidth::Full {
+                                        "Full".to_string()
+                                    } else {
+                                        format!("{}ch", w.short_label())
+                                    })
+                            })),
+                    )
+                })
                 // Theme mode toggle (Paper & HB2 <-> Blackboard & Chalk)
                 .child(
                     div()

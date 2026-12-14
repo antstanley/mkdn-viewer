@@ -23,7 +23,7 @@ pub enum WidthArg {
     about = "A fast, GPU-accelerated macOS Markdown, Mermaid, and SVG viewer built with Rust and GPUI."
 )]
 pub struct CliArgs {
-    /// Markdown file, SVG file, or folder to open (defaults to current directory)
+    /// File or folder to open (defaults to current directory)
     #[arg(value_name = "PATH")]
     pub path: Option<PathBuf>,
 

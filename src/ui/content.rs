@@ -1,10 +1,11 @@
 use gpui::{Context, FontWeight, ObjectFit, SharedString, div, img, prelude::*, px};
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 use crate::frontmatter::{Frontmatter, PropertyValue};
 use crate::theme::{ThemePalette, TypeScale};
-use crate::ui::blocks::{RenderCtx, render_block, render_code_block_element, render_footnotes};
+use crate::ui::blocks::{
+    RenderCtx, render_block, render_code_block_element, render_code_view, render_footnotes,
+};
 use crate::ui::diagram::{
     render_zoom_controls, render_zoomable_svg_canvas, resolve_effective_viewport,
 };
@@ -20,10 +21,14 @@ pub fn render_content_pane(
     cx: &mut Context<ViewerView>,
 ) -> impl IntoElement {
     let scale = TypeScale::from_base(view.font_size);
-    let effective_col_w = max_width_px
-        .map(|w| w.min(available_pane_px))
-        .unwrap_or(available_pane_px)
-        .max(320.0);
+    let standalone = matches!(
+        view.document,
+        ActiveDocument::Svg { .. }
+            | ActiveDocument::Image { .. }
+            | ActiveDocument::Video { .. }
+            | ActiveDocument::PlainText { .. }
+    );
+    const READING_PADDING: f32 = 40.0;
 
     let wrap_centered = |child: gpui::AnyElement| -> gpui::AnyElement {
         let mut slot = div().flex().flex_col().w_full().min_w(px(0.0));
@@ -35,7 +40,10 @@ pub fn render_content_pane(
 
     let mut scroll_children: Vec<gpui::AnyElement> = Vec::new();
     match &view.document {
-        ActiveDocument::Markdown { path, raw, parsed, .. } => {
+        ActiveDocument::Table(table) => return table.render(pal, available_pane_px, cx),
+        ActiveDocument::Markdown {
+            path, raw, parsed, ..
+        } => {
             if view.show_raw {
                 scroll_children.push(wrap_centered(render_code_block_element(
                     "raw-markdown-source",
@@ -70,11 +78,12 @@ pub fn render_content_pane(
                 }
 
                 // 2. Document blocks as direct scroll children so `#anchor` jumps hit exact block indices!
+                let column_width = (available_pane_px - 2.0 * READING_PADDING).max(320.0);
                 let rctx = RenderCtx {
                     pal,
                     scale,
                     nested: false,
-                    max_media_width: effective_col_w,
+                    max_media_width: max_width_px.unwrap_or(column_width).min(column_width),
                     base_dir: base_dir.as_deref(),
                     file_tree: &view.file_tree,
                     active_file: view.active_file.as_deref(),
@@ -132,7 +141,7 @@ pub fn render_content_pane(
                 .active_diagram_drag
                 .as_ref()
                 .is_some_and(|d| d.diagram_id == svg_diag_id);
-            let fallback_vw = (effective_col_w - 2.0).max(320.0);
+            let fallback_vw = available_pane_px;
             let svg_zoom_controls = if !show_src {
                 result.and_then(|r| r.as_ref().ok()).map(|svg| {
                     let eff = resolve_effective_viewport(
@@ -157,12 +166,12 @@ pub fn render_content_pane(
                 None
             };
 
-            scroll_children.push(wrap_centered(
+            scroll_children.push(
                 div()
                     .flex()
                     .flex_col()
+                    .flex_none()
                     .w_full()
-                    .gap_4()
                     .child(
                         div()
                             .flex()
@@ -171,7 +180,8 @@ pub fn render_content_pane(
                             .justify_between()
                             .flex_wrap()
                             .gap_2()
-                            .pb_3()
+                            .px_4()
+                            .py_2()
                             .border_b_1()
                             .border_color(pal.border)
                             .child(
@@ -188,24 +198,21 @@ pub fn render_content_pane(
                                             .text_color(pal.text_heading)
                                             .child(file_name),
                                     )
-                                    .when_some(
-                                        result.and_then(|r| r.as_ref().ok()),
-                                        |el, svg| {
-                                            el.child(
-                                                div()
-                                                    .px_2()
-                                                    .py(px(2.0))
-                                                    .rounded(px(4.0))
-                                                    .bg(pal.bg_tag)
-                                                    .text_xs()
-                                                    .text_color(pal.text_tag)
-                                                    .child(format!(
-                                                        "{:.0} × {:.0} px",
-                                                        svg.logical_width, svg.logical_height
-                                                    )),
-                                            )
-                                        },
-                                    ),
+                                    .when_some(result.and_then(|r| r.as_ref().ok()), |el, svg| {
+                                        el.child(
+                                            div()
+                                                .px_2()
+                                                .py(px(2.0))
+                                                .rounded(px(4.0))
+                                                .bg(pal.bg_tag)
+                                                .text_xs()
+                                                .text_color(pal.text_tag)
+                                                .child(format!(
+                                                    "{:.0} × {:.0} px",
+                                                    svg.logical_width, svg.logical_height
+                                                )),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -244,7 +251,7 @@ pub fn render_content_pane(
                             ),
                     )
                     .child(if show_src {
-                        render_code_block_element(
+                        render_code_view(
                             "standalone-svg-src",
                             Some("xml"),
                             &raw_clone,
@@ -253,13 +260,11 @@ pub fn render_content_pane(
                             view.copied_block.as_ref().map(|(id, _)| id.as_str()),
                             cx,
                         )
+                        .into_any_element()
                     } else {
                         match result {
                             Some(Ok(svg)) => div()
                                 .w_full()
-                                .rounded(px(10.0))
-                                .border_1()
-                                .border_color(pal.border)
                                 .overflow_hidden()
                                 .child(render_zoomable_svg_canvas(
                                     svg_diag_id,
@@ -292,122 +297,64 @@ pub fn render_content_pane(
                         }
                     })
                     .into_any_element(),
-            ));
+            );
         }
         ActiveDocument::Image { path } => {
-            let file_name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let path_buf: PathBuf = path.clone();
-            scroll_children.push(wrap_centered(
+            scroll_children.push(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
                     .w_full()
+                    .flex()
+                    .justify_center()
+                    .flex_none()
                     .child(
-                        div()
-                            .font_family(pal.heading_font)
-                            .text_size(px(view.font_size * 1.3))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(pal.text_heading)
-                            .child(file_name),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .p_4()
-                            .rounded(px(10.0))
-                            .bg(pal.surface_card)
-                            .border_1()
-                            .border_color(pal.border)
-                            .child(
-                                img(path_buf)
-                                    .max_w_full()
-                                    .max_h(px(720.0))
-                                    .object_fit(ObjectFit::Contain),
-                            ),
+                        img(path.path().to_path_buf())
+                            .max_w_full()
+                            .object_fit(ObjectFit::Contain),
                     )
                     .into_any_element(),
-            ));
+            );
         }
         ActiveDocument::Video { path } => {
-            let file_name = path
+            let file_name = path.original
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "video".to_string());
             let vid_id = "standalone-video";
-            scroll_children.push(wrap_centered(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .w_full()
-                    .child(
-                        div()
-                            .font_family(pal.heading_font)
-                            .text_size(px(view.font_size * 1.35))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(pal.text_heading)
-                            .child(file_name.clone()),
-                    )
-                    .child(render_video_card(
-                        vid_id,
-                        Some(VideoSource::Local(path.clone())),
-                        &file_name,
-                        None,
-                        Some(&file_name),
-                        VideoBlockOptions {
-                            muted: false,
-                            loop_video: false,
-                            max_stage_height: 620.0,
-                        },
-                        view.video_players.get(vid_id),
-                        effective_col_w,
-                        pal,
-                        scale,
-                        cx,
-                    ))
-                    .into_any_element(),
+            scroll_children.push(render_video_card(
+                vid_id,
+                Some(VideoSource::Local(path.path().to_path_buf())),
+                &file_name,
+                None,
+                Some(&file_name),
+                VideoBlockOptions {
+                    embedded: false,
+                    muted: false,
+                    loop_video: false,
+                    max_stage_height: 620.0,
+                },
+                view.video_players.get(vid_id),
+                available_pane_px,
+                pal,
+                scale,
+                cx,
             ));
         }
         ActiveDocument::PlainText { path, raw } => {
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_string);
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            scroll_children.push(wrap_centered(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .w_full()
-                    .child(
-                        div()
-                            .font_family(pal.heading_font)
-                            .text_size(px(view.font_size * 1.25))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(pal.text_heading)
-                            .child(name),
-                    )
-                    .child(render_code_block_element(
-                        "plain-text-file",
-                        ext.as_deref(),
-                        raw,
-                        pal,
-                        scale,
-                        view.copied_block.as_ref().map(|(id, _)| id.as_str()),
-                        cx,
-                    ))
-                    .into_any_element(),
-            ));
+            let ext = crate::file_input::extension(path);
+            scroll_children.push(
+                render_code_view(
+                    "plain-text-file",
+                    ext,
+                    raw,
+                    pal,
+                    scale,
+                    view.copied_block.as_ref().map(|(id, _)| id.as_str()),
+                    cx,
+                )
+                .flex_none()
+                .min_h(gpui::relative(1.0))
+                .into_any_element(),
+            );
         }
         ActiveDocument::Error { path, message } => {
             scroll_children.push(wrap_centered(
@@ -458,7 +405,7 @@ pub fn render_content_pane(
                             .text_base()
                             .text_color(pal.text_secondary)
                             .child(
-                                "Select a Markdown or SVG file from the sidebar, drop a file here, or press ⌘O.",
+                                "Select a file from the sidebar, drop a file here, or press ⌘O.",
                             ),
                     )
                     .child(
@@ -496,13 +443,13 @@ pub fn render_content_pane(
         .h_full()
         .overflow_y_scroll()
         .bg(pal.canvas_bg)
-        .px(px(40.0))
-        .py(px(32.0))
+        .when(!standalone, |el| el.px(px(READING_PADDING)).py(px(32.0)))
         .font_family(pal.prose_font)
         .text_size(px(scale.base))
         .line_height(px(scale.body_lh))
         .text_color(pal.text_primary)
         .children(scroll_children)
+        .into_any_element()
 }
 
 fn render_frontmatter_card(

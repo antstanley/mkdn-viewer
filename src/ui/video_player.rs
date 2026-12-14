@@ -29,6 +29,7 @@ pub struct ActiveVideoScrub {
 
 #[derive(Clone, Copy, Debug)]
 pub struct VideoBlockOptions {
+    pub embedded: bool,
     pub muted: bool,
     pub loop_video: bool,
     pub max_stage_height: f32,
@@ -100,10 +101,10 @@ pub fn render_video_card(
             .w_full()
             .px_4()
             .py_3()
-            .rounded(px(10.0))
             .bg(pal.surface_card)
-            .border_1()
-            .border_color(pal.border)
+            .when(opts.embedded, |el| {
+                el.rounded(px(10.0)).border_1().border_color(pal.border)
+            })
             .font_family(pal.ui_font)
             .child(
                 div()
@@ -218,7 +219,7 @@ pub fn render_video_card(
     };
 
     // Fit video stage cleanly to the available width while respecting native aspect ratio
-    let stage_max_w = (max_width - 2.0).max(280.0);
+    let stage_max_w = (max_width - if opts.embedded { 2.0 } else { 0.0 }).max(280.0);
     let aspect = (preview.width / preview.height.max(1.0)).clamp(0.35, 3.2);
     let mut stage_h = (stage_max_w / aspect).min(opts.max_stage_height);
     if stage_h < 180.0 {
@@ -295,10 +296,10 @@ pub fn render_video_card(
         .flex_col()
         .w_full()
         .min_w(px(0.0))
-        .rounded(px(10.0))
         .bg(pal.surface_card)
-        .border_1()
-        .border_color(pal.border)
+        .when(opts.embedded, |el| {
+            el.rounded(px(10.0)).border_1().border_color(pal.border)
+        })
         .overflow_hidden()
         // Header bar: video title, resolution, duration, Open button
         .child(

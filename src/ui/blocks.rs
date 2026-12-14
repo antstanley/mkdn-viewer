@@ -487,6 +487,7 @@ pub fn render_block(
                     poster_val,
                     caption.as_deref(),
                     VideoBlockOptions {
+                        embedded: true,
                         muted: *muted,
                         loop_video: *loop_video,
                         max_stage_height: 520.0,
@@ -636,6 +637,22 @@ pub fn render_code_block_element(
     copied_block_id: Option<&str>,
     cx: &mut Context<ViewerView>,
 ) -> AnyElement {
+    render_code_view(id_prefix, language, code, pal, scale, copied_block_id, cx)
+        .rounded(px(9.0))
+        .border_1()
+        .border_color(pal.border)
+        .into_any_element()
+}
+
+pub fn render_code_view(
+    id_prefix: &str,
+    language: Option<&str>,
+    code: &str,
+    pal: &ThemePalette,
+    scale: TypeScale,
+    copied_block_id: Option<&str>,
+    cx: &mut Context<ViewerView>,
+) -> gpui::Div {
     let highlighted = highlight_code(code, language, pal.mode);
     let lang_label = language
         .filter(|l| !l.trim().is_empty())
@@ -654,10 +671,7 @@ pub fn render_code_block_element(
         .flex_col()
         .w_full()
         .min_w(px(0.0))
-        .rounded(px(9.0))
         .bg(pal.surface_code)
-        .border_1()
-        .border_color(pal.border)
         .overflow_hidden()
         // Header bar with language badge + Copy button
         .child(
@@ -748,7 +762,6 @@ pub fn render_code_block_element(
                         })),
                 ),
         )
-        .into_any_element()
 }
 
 fn render_mermaid_block(
@@ -1240,6 +1253,7 @@ fn render_obsidian_embed(
                 None,
                 alias,
                 VideoBlockOptions {
+                    embedded: true,
                     muted: false,
                     loop_video: false,
                     max_stage_height: 520.0,
@@ -1266,7 +1280,7 @@ fn render_obsidian_embed(
                     .into_any_element();
             }
 
-            let raw = match std::fs::read_to_string(&path) {
+            let raw = match crate::file_input::text(&path) {
                 Ok(s) => s,
                 Err(_) => return div().into_any_element(),
             };

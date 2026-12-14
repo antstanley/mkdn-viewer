@@ -9,12 +9,21 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
   - **Dark Mode — Blackboard · Chalk**: Classroom slate blackboard (`#1B221E`) with soft powdery chalk text color (`#E7EAE3`) and pastel chalk accents.
   - **Typography**: Clean macOS **SF Pro** sans-serif across all prose, headings, and UI, paired with bundled **Nordwand Mono** (SIL OFL) for code blocks and inline code, built on a disciplined modular type scale and paragraph/heading vertical rhythm.
 - **2-Pane Workspace**
-  - **Collapsible Left Sidebar**: Recursive file-tree viewer showing the current folder and its children, directory expand/collapse, hidden-file toggle, active-file indicator, and live filesystem watching.
-  - **Right Content Pane**: Centered reading canvas with **variable character widths**:
+  - **Collapsible Left Sidebar**: Recursive file-tree viewer showing the current folder and its children, directory expand/collapse, dot-prefixed folders visible by default, hidden-file toggle, active-file indicator, and live filesystem watching.
+  - **Right Content Pane**: Standalone files use the entire pane width. Markdown uses a centered reading canvas with **variable character widths**:
     - **Narrow** (`80ch`) — `⌘1`
     - **Regular** (`100ch`) — `⌘2`
     - **Wide** (`120ch`) — `⌘3`
     - **Full** (`100%` pane width) — `⌘4`
+- **Gzip files**
+  - Open a `.gz` file directly. The preceding extension selects the viewer, so `.csv.gz` and `.tsv.gz` open as tables, `.md.gz` opens as Markdown, and `.log.gz` opens as text.
+  - The viewer watches the compressed original. Images and videos use temporary files while open. The decompressed size limit is 512 MiB.
+- **CSV and TSV tables**
+  - The first record supplies column names. Click **↕** to cycle through ascending, descending and original order. Numeric columns sort by value.
+  - Drag the right edge of a column header to resize it. Double-click the header or its edge to fit the header and all values, including filtered-out rows.
+  - Click the funnel to reveal or collapse the filter row. Collapsing keeps filters active. Click a filter field and type or paste a substring. Filters ignore case and combine across columns. Press Return to finish, or click **×** to clear a filter.
+  - The crossed-out eye hides a column and clears its filter and sort. **Show hidden** restores all columns.
+  - Click a column name, row number or cell. Drag or Shift-click to extend the selection. **⌘A** selects the visible table. **⌘C** copies tab-separated values in display order, including headers for whole columns or the entire table.
 - **Complete Markdown Support**
   - **CommonMark**: Headings (`H1`–`H6` with anchor scrolling), paragraphs, emphasis, strong, nested lists, blockquotes, horizontal rules, images, links, inline HTML (`<details>`, `<svg>`, `<img>`, `<br>`).
   - **GFM**: Column-aligned tables, task lists (`- [x]` / `- [ ]`), strikethrough (`~~text~~`), footnotes, autolinks, and GitHub Alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`).

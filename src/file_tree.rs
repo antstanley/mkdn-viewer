@@ -9,6 +9,7 @@ pub enum FileKind {
     Svg,
     Image,
     Video,
+    Table,
     Other,
 }
 
@@ -56,15 +57,14 @@ pub fn classify_path(path: &Path) -> FileKind {
     if path.is_dir() {
         return FileKind::Directory;
     }
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
+    match crate::file_input::extension(path)
         .map(|s| s.to_ascii_lowercase())
         .as_deref()
     {
         Some("md" | "markdown" | "mkdn" | "mdown" | "mkd" | "mdx" | "mdtxt" | "mdtext") => {
             FileKind::Markdown
         }
+        Some("csv" | "tsv") => FileKind::Table,
         Some("svg" | "svgz") => FileKind::Svg,
         Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tiff" | "tif") => {
             FileKind::Image
@@ -301,6 +301,13 @@ fn find_first_markdown_recursive(dir: &Path, depth: usize, max_depth: usize) -> 
     None
 }
 
+fn hidden_by_default(name: &str, kind: FileKind) -> bool {
+    if name.starts_with('.') {
+        return kind != FileKind::Directory;
+    }
+    IGNORED_DIRS.contains(&name)
+}
+
 fn read_dir_children(
     dir: &Path,
     depth: usize,
@@ -318,10 +325,10 @@ fn read_dir_children(
     for entry in read_dir.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if !show_hidden && (name.starts_with('.') || IGNORED_DIRS.contains(&name.as_str())) {
+        let kind = classify_path(&path);
+        if !show_hidden && hidden_by_default(&name, kind) {
             continue;
         }
-        let kind = classify_path(&path);
         let is_expanded = kind == FileKind::Directory && expanded.contains(&path);
         let children = if is_expanded {
             read_dir_children(&path, depth + 1, expanded, show_hidden)
@@ -346,7 +353,7 @@ fn read_dir_children(
             FileKind::Svg => 2,
             FileKind::Video => 3,
             FileKind::Image => 4,
-            FileKind::Other => 5,
+            FileKind::Table | FileKind::Other => 5,
         };
         rank(a.kind)
             .cmp(&rank(b.kind))
@@ -368,5 +375,18 @@ fn flatten_nodes(nodes: &[TreeNode], out: &mut Vec<FlatTreeRow>) {
         if node.is_expanded {
             flatten_nodes(&node.children, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_shows_dot_directories_but_keeps_other_filters() {
+        assert!(!hidden_by_default(".config", FileKind::Directory));
+        assert!(!hidden_by_default(".git", FileKind::Directory));
+        assert!(hidden_by_default(".env", FileKind::Other));
+        assert!(hidden_by_default("target", FileKind::Directory));
     }
 }

@@ -1,4 +1,5 @@
 mod cli;
+mod file_input;
 mod file_tree;
 mod fonts;
 mod frontmatter;

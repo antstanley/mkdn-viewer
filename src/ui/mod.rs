@@ -2,6 +2,7 @@ pub mod blocks;
 pub mod content;
 pub mod diagram;
 pub mod sidebar;
+mod table;
 pub mod toolbar;
 pub mod video_player;
 
@@ -16,10 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cli::{CliArgs, ThemeArg};
+use crate::file_input::{self, MediaPath};
 use crate::file_tree::{FileKind, FileTree, classify_path};
 use crate::markdown::inline::LinkTarget;
 use crate::markdown::{ParsedDocument, parse_markdown};
-use crate::svg_render::{RenderedSvg, render_svg_file};
+use crate::svg_render::{RenderedSvg, render_svg_bytes};
 use crate::theme::{ContentWidth, ThemeMode, palette};
 use crate::ui::diagram::{
     ActiveDiagramDrag, DiagramViewportState, MAX_ZOOM, MIN_ZOOM, clamp_pan, compute_fit_zoom,
@@ -53,6 +55,7 @@ actions!(
 pub type PendingOpenQueue = Arc<Mutex<Vec<PathBuf>>>;
 
 pub enum ActiveDocument {
+    Table(Box<table::Table>),
     Markdown {
         path: PathBuf,
         raw: String,
@@ -68,10 +71,10 @@ pub enum ActiveDocument {
         show_source: bool,
     },
     Image {
-        path: PathBuf,
+        path: MediaPath,
     },
     Video {
-        path: PathBuf,
+        path: MediaPath,
     },
     PlainText {
         path: PathBuf,
@@ -334,7 +337,7 @@ impl ViewerView {
         }
 
         match classify_path(path) {
-            FileKind::Markdown => match std::fs::read_to_string(path) {
+            FileKind::Markdown => match file_input::text(path) {
                 Ok(raw) => {
                     let parsed = parse_markdown(&raw);
                     let mut heading_indices = HashMap::new();
@@ -385,9 +388,9 @@ impl ViewerView {
                     };
                 }
             },
-            FileKind::Svg => match std::fs::read_to_string(path) {
+            FileKind::Svg => match file_input::text(path) {
                 Ok(raw) => {
-                    let rendered = render_svg_file(path, self.theme_mode)
+                    let rendered = render_svg_bytes(raw.as_bytes(), self.theme_mode, path.parent())
                         .map_err(|e| e.to_string());
                     let (rendered_light, rendered_dark) = match self.theme_mode {
                         ThemeMode::Light => (Some(rendered), None),
@@ -408,27 +411,41 @@ impl ViewerView {
                     };
                 }
             },
-            FileKind::Image => {
-                self.document = ActiveDocument::Image {
-                    path: path.to_path_buf(),
+            kind @ (FileKind::Image | FileKind::Video) => {
+                self.document = match MediaPath::open(path) {
+                    Ok(path) if kind == FileKind::Image => ActiveDocument::Image { path },
+                    Ok(path) => ActiveDocument::Video { path },
+                    Err(err) => ActiveDocument::Error {
+                        path: path.to_path_buf(),
+                        message: format!("Could not read media: {err}"),
+                    },
                 };
             }
-            FileKind::Video => {
-                self.document = ActiveDocument::Video {
-                    path: path.to_path_buf(),
+            FileKind::Table => {
+                self.document = match table::Table::open(path) {
+                    Ok(mut table) => {
+                        if !reset_scroll && let ActiveDocument::Table(old) = &self.document {
+                            table.restore_view(old);
+                        }
+                        ActiveDocument::Table(Box::new(table))
+                    }
+                    Err(err) => ActiveDocument::Error {
+                        path: path.to_path_buf(),
+                        message: format!("Could not read table: {err}"),
+                    },
                 };
             }
-            FileKind::Other | FileKind::Directory => match std::fs::read_to_string(path) {
+            FileKind::Other | FileKind::Directory => match file_input::text(path) {
                 Ok(raw) => {
                     self.document = ActiveDocument::PlainText {
                         path: path.to_path_buf(),
                         raw,
                     };
                 }
-                Err(_) => {
+                Err(err) => {
                     self.document = ActiveDocument::Error {
                         path: path.to_path_buf(),
-                        message: "Binary or unreadable file format.".to_string(),
+                        message: format!("Could not read text: {err}"),
                     };
                 }
             },
@@ -438,22 +455,20 @@ impl ViewerView {
     pub fn ensure_svg_rendered_for_theme(&mut self) {
         if let ActiveDocument::Svg {
             path,
+            raw,
             rendered_light,
             rendered_dark,
             ..
         } = &mut self.document
         {
-            match self.theme_mode {
-                ThemeMode::Light if rendered_light.is_none() => {
-                    *rendered_light =
-                        Some(render_svg_file(path, ThemeMode::Light).map_err(|e| e.to_string()));
-                }
-                ThemeMode::Dark if rendered_dark.is_none() => {
-                    *rendered_dark =
-                        Some(render_svg_file(path, ThemeMode::Dark).map_err(|e| e.to_string()));
-                }
-                _ => {}
-            }
+            let rendered = match self.theme_mode {
+                ThemeMode::Light => rendered_light,
+                ThemeMode::Dark => rendered_dark,
+            };
+            rendered.get_or_insert_with(|| {
+                render_svg_bytes(raw.as_bytes(), self.theme_mode, path.parent())
+                    .map_err(|err| err.to_string())
+            });
         }
     }
 
@@ -899,7 +914,7 @@ impl ViewerView {
             files: true,
             directories: true,
             multiple: false,
-            prompt: Some("Open Markdown, SVG, or Folder".into()),
+            prompt: Some("Open File or Folder".into()),
         });
 
         cx.spawn_in(window, async move |this, cx| {
@@ -1029,23 +1044,34 @@ impl ViewerView {
 impl Render for ViewerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = palette(self.theme_mode);
+        if let ActiveDocument::Table(t) = &mut self.document {
+            t.animate_filters(window);
+        }
         let max_width_px = self.max_content_width_px(window, &pal);
         let available_pane_px = (f32::from(window.viewport_size().width)
-            - if self.sidebar_open { 260.0 } else { 0.0 }
-            - 80.0)
+            - if self.sidebar_open { sidebar::WIDTH } else { 0.0 })
             .max(320.0);
 
         div()
             .id("mkdn-viewer-root")
             .key_context("MkdnViewer")
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::table_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let ActiveDocument::Table(t) = &mut this.document
+                    && event.dragging() && t.resize_to(event.position.x.into())
+                {
+                    cx.notify();
+                }
                 this.diagram_mouse_move(event, cx);
                 this.video_scrub_mouse_move(event, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    if let ActiveDocument::Table(t) = &mut this.document {
+                        t.end_drag();
+                    }
                     this.diagram_mouse_up(cx);
                     this.video_scrub_mouse_up(cx);
                 }),
@@ -1053,10 +1079,12 @@ impl Render for ViewerView {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_raw_view))
             .on_action(cx.listener(Self::on_toggle_theme))
-            .on_action(cx.listener(Self::on_set_width_narrow))
-            .on_action(cx.listener(Self::on_set_width_regular))
-            .on_action(cx.listener(Self::on_set_width_wide))
-            .on_action(cx.listener(Self::on_set_width_full))
+            .when(matches!(self.document, ActiveDocument::Markdown { .. }), |el| {
+                el.on_action(cx.listener(Self::on_set_width_narrow))
+                    .on_action(cx.listener(Self::on_set_width_regular))
+                    .on_action(cx.listener(Self::on_set_width_wide))
+                    .on_action(cx.listener(Self::on_set_width_full))
+            })
             .on_action(cx.listener(Self::on_open_file))
             .on_action(cx.listener(Self::on_reload_file))
             .on_action(cx.listener(Self::on_zoom_in))

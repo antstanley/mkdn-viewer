@@ -4,6 +4,8 @@ use crate::file_tree::FileKind;
 use crate::theme::ThemePalette;
 use crate::ui::ViewerView;
 
+pub const WIDTH: f32 = 268.0;
+
 pub fn render_sidebar(
     view: &ViewerView,
     pal: &ThemePalette,
@@ -24,7 +26,7 @@ pub fn render_sidebar(
         .id("file-tree-sidebar")
         .flex()
         .flex_col()
-        .w(px(268.0))
+        .w(px(WIDTH))
         .min_w(px(220.0))
         .h_full()
         .bg(pal.sidebar_bg)
@@ -158,6 +160,7 @@ pub fn render_sidebar(
                             pal.text_link,
                             if is_active { pal.text_heading } else { pal.text_primary },
                         ),
+                        FileKind::Table => ("▦", pal.text_link, pal.text_secondary),
                         FileKind::Other => ("·", pal.text_muted, pal.text_muted),
                     };
 
