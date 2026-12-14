@@ -3,6 +3,9 @@ pub mod content;
 pub mod diagram;
 pub mod sidebar;
 mod table;
+mod styled;
+mod loading;
+mod images;
 pub mod toolbar;
 pub mod video_player;
 
@@ -20,7 +23,7 @@ use crate::cli::{CliArgs, ThemeArg};
 use crate::file_input::{self, MediaPath};
 use crate::file_tree::{FileKind, FileTree, classify_path};
 use crate::markdown::inline::LinkTarget;
-use crate::markdown::{ParsedDocument, parse_markdown};
+use crate::markdown::ParsedDocument;
 use crate::svg_render::{RenderedSvg, render_svg_bytes};
 use crate::theme::{ContentWidth, ThemeMode, palette};
 use crate::ui::diagram::{
@@ -60,6 +63,8 @@ pub enum ActiveDocument {
         path: PathBuf,
         raw: String,
         parsed: ParsedDocument,
+        /// Each virtual row identifies its source block and first list item.
+        rows: Vec<(usize, usize)>,
         /// Maps heading slugs to child block index in the content container for `#anchor` jumps.
         heading_indices: HashMap<String, usize>,
     },
@@ -78,7 +83,7 @@ pub enum ActiveDocument {
     },
     PlainText {
         path: PathBuf,
-        raw: String,
+        raw: Arc<str>,
     },
     Empty,
     Error {
@@ -114,9 +119,16 @@ pub struct ViewerView {
     /// Optional transient status message (e.g. broken wikilink or reload feedback).
     pub status_toast: Option<(String, Instant)>,
 
-    pub sidebar_scroll: ScrollHandle,
+    pub sidebar_scroll: gpui::UniformListScrollHandle,
     pub content_scroll: ScrollHandle,
+    markdown_list: gpui::ListState,
+    render_cache: blocks::DocumentCache,
+    images: gpui::Entity<images::Images>,
+    markdown_layout: Option<(f32, f32)>,
 
+    load: Option<gpui::Task<()>>,
+    generation: u64,
+    pending_anchor: Option<String>,
     watcher: Option<FileWatcher>,
     pending_opens: PendingOpenQueue,
 }
@@ -172,8 +184,15 @@ impl ViewerView {
             active_video_scrub: None,
             copied_block: None,
             status_toast: None,
-            sidebar_scroll: ScrollHandle::new(),
+            sidebar_scroll: Default::default(),
             content_scroll: ScrollHandle::new(),
+            markdown_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(320.)),
+            render_cache: Default::default(),
+            images: images::Images::new(cx),
+            markdown_layout: None,
+            load: None,
+            generation: 0,
+            pending_anchor: None,
             watcher: None,
             pending_opens,
         };
@@ -193,6 +212,7 @@ impl ViewerView {
                     WindowAppearance::Dark | WindowAppearance::VibrantDark
                 );
                 this.theme_mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+                this.ensure_svg_rendered_for_theme();
                 cx.notify();
             })
             .detach();
@@ -237,6 +257,12 @@ impl ViewerView {
         view
     }
 
+    fn sync_watches(&mut self) {
+        if let Some(watcher) = &mut self.watcher {
+            watcher.sync_dirs(&self.file_tree.root, &self.file_tree.expanded);
+        }
+    }
+
     fn tick_background_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut needs_notify = false;
 
@@ -257,11 +283,13 @@ impl ViewerView {
             let (active_changed, tree_changed) = watcher.poll();
             if tree_changed {
                 self.file_tree.refresh();
+                self.render_cache.clear_embeds();
+                self.sync_watches();
                 needs_notify = true;
             }
             if active_changed {
                 if let Some(path) = self.active_file.clone() {
-                    self.load_file_contents(&path, false);
+                    self.load_file_contents(&path, false, cx);
                     needs_notify = true;
                 }
             }
@@ -300,6 +328,7 @@ impl ViewerView {
             if let Some(initial) = self.file_tree.find_initial_file() {
                 self.open_path(initial, false, window, cx);
             } else {
+                self.retire_document(cx);
                 self.active_file = None;
                 self.document = ActiveDocument::Empty;
                 self.watcher = FileWatcher::new(&self.file_tree.root, None);
@@ -323,133 +352,11 @@ impl ViewerView {
         self.toggled_blocks.clear();
         self.diagram_states.clear();
         self.active_diagram_drag = None;
-        self.video_players.clear();
-        self.active_video_scrub = None;
-        self.load_file_contents(&canonical, true);
+        self.load_file_contents(&canonical, true, cx);
         self.watcher = FileWatcher::new(&self.file_tree.root, Some(&canonical));
+        self.sync_watches();
         self.update_window_title(window);
         cx.notify();
-    }
-
-    fn load_file_contents(&mut self, path: &Path, reset_scroll: bool) {
-        if reset_scroll {
-            self.content_scroll.set_offset(point(px(0.), px(0.)));
-        }
-
-        match classify_path(path) {
-            FileKind::Markdown => match file_input::text(path) {
-                Ok(raw) => {
-                    let parsed = parse_markdown(&raw);
-                    let mut heading_indices = HashMap::new();
-                    let fm_offset = if parsed.frontmatter.is_some() { 1 } else { 0 };
-                    let base_dir = path.parent();
-                    for (idx, block) in parsed.blocks.iter().enumerate() {
-                        if let crate::markdown::Block::Heading { slug, .. } = block {
-                            heading_indices.entry(slug.clone()).or_insert(idx + fm_offset);
-                        }
-                        if let crate::markdown::Block::Video {
-                            src,
-                            muted,
-                            loop_video,
-                            autoplay: true,
-                            ..
-                        } = block
-                        {
-                            let vid_id = format!("vid-b{idx}");
-                            if !self.video_players.contains_key(&vid_id) {
-                                if let Some(source) =
-                                    resolve_video_source(src, base_dir, &self.file_tree.root)
-                                {
-                                    if source.is_native_avfoundation() {
-                                        if let Ok(player) = InlineVideoPlayer::open_source(
-                                            &source,
-                                            *muted,
-                                            *loop_video,
-                                            true,
-                                        ) {
-                                            self.video_players.insert(vid_id, player);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    self.document = ActiveDocument::Markdown {
-                        path: path.to_path_buf(),
-                        raw,
-                        parsed,
-                        heading_indices,
-                    };
-                }
-                Err(err) => {
-                    self.document = ActiveDocument::Error {
-                        path: path.to_path_buf(),
-                        message: format!("Could not read file: {err}"),
-                    };
-                }
-            },
-            FileKind::Svg => match file_input::text(path) {
-                Ok(raw) => {
-                    let rendered = render_svg_bytes(raw.as_bytes(), self.theme_mode, path.parent())
-                        .map_err(|e| e.to_string());
-                    let (rendered_light, rendered_dark) = match self.theme_mode {
-                        ThemeMode::Light => (Some(rendered), None),
-                        ThemeMode::Dark => (None, Some(rendered)),
-                    };
-                    self.document = ActiveDocument::Svg {
-                        path: path.to_path_buf(),
-                        raw,
-                        rendered_light,
-                        rendered_dark,
-                        show_source: false,
-                    };
-                }
-                Err(err) => {
-                    self.document = ActiveDocument::Error {
-                        path: path.to_path_buf(),
-                        message: format!("Could not read SVG: {err}"),
-                    };
-                }
-            },
-            kind @ (FileKind::Image | FileKind::Video) => {
-                self.document = match MediaPath::open(path) {
-                    Ok(path) if kind == FileKind::Image => ActiveDocument::Image { path },
-                    Ok(path) => ActiveDocument::Video { path },
-                    Err(err) => ActiveDocument::Error {
-                        path: path.to_path_buf(),
-                        message: format!("Could not read media: {err}"),
-                    },
-                };
-            }
-            FileKind::Table => {
-                self.document = match table::Table::open(path) {
-                    Ok(mut table) => {
-                        if !reset_scroll && let ActiveDocument::Table(old) = &self.document {
-                            table.restore_view(old);
-                        }
-                        ActiveDocument::Table(Box::new(table))
-                    }
-                    Err(err) => ActiveDocument::Error {
-                        path: path.to_path_buf(),
-                        message: format!("Could not read table: {err}"),
-                    },
-                };
-            }
-            FileKind::Other | FileKind::Directory => match file_input::text(path) {
-                Ok(raw) => {
-                    self.document = ActiveDocument::PlainText {
-                        path: path.to_path_buf(),
-                        raw,
-                    };
-                }
-                Err(err) => {
-                    self.document = ActiveDocument::Error {
-                        path: path.to_path_buf(),
-                        message: format!("Could not read text: {err}"),
-                    };
-                }
-            },
-        }
     }
 
     pub fn ensure_svg_rendered_for_theme(&mut self) {
@@ -478,26 +385,19 @@ impl ViewerView {
                 cx.open_url(&url);
             }
             LinkTarget::HeadingAnchor(anchor) => {
-                let slug = crate::markdown::obsidian::slugify_heading(&anchor);
-                if let ActiveDocument::Markdown {
-                    heading_indices, ..
-                } = &self.document
-                {
-                    if let Some(&idx) = heading_indices.get(&slug).or_else(|| heading_indices.get(&anchor)) {
-                        self.content_scroll.scroll_to_item(idx);
-                        cx.notify();
-                    }
+                if self.load.is_some() {
+                    self.pending_anchor = Some(anchor);
+                    return;
                 }
+                self.jump_to_heading(&anchor);
+                cx.notify();
             }
             LinkTarget::LocalFile(rel) => {
                 let (path_part, anchor_opt) = match rel.split_once('#') {
                     Some((p, a)) => (p, Some(a.to_string())),
                     None => (rel.as_str(), None),
                 };
-                let decoded = url::form_urlencoded::parse(path_part.as_bytes())
-                    .next()
-                    .map(|(k, _)| k.into_owned())
-                    .unwrap_or_else(|| path_part.replace("%20", " "));
+                let decoded = decode_local_path(path_part);
 
                 let candidate = self
                     .active_file
@@ -781,8 +681,14 @@ impl ViewerView {
     fn tick_video_frames(&mut self, cx: &mut Context<Self>) {
         let mut any_changed = false;
         for player in self.video_players.values_mut() {
+            let playing = player.is_playing;
+            let time_bucket = (player.current_time * 4.) as u64;
+            let duration = player.duration;
             if player.poll_frame() {
-                any_changed = true;
+                any_changed |= player.update_surface(cx)
+                    || playing != player.is_playing
+                    || duration != player.duration
+                    || time_bucket != (player.current_time * 4.) as u64;
             }
         }
         if any_changed {
@@ -1015,8 +921,7 @@ impl ViewerView {
     fn on_reload_file(&mut self, _: &ReloadFile, _: &mut Window, cx: &mut Context<Self>) {
         self.file_tree.refresh();
         if let Some(path) = self.active_file.clone() {
-            self.load_file_contents(&path, false);
-            self.set_toast("Reloaded".to_string(), cx);
+            self.load_file_contents(&path, false, cx);
         }
         cx.notify();
     }
@@ -1045,6 +950,7 @@ impl Render for ViewerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = palette(self.theme_mode);
         if let ActiveDocument::Table(t) = &mut self.document {
+            t.update_query(cx);
             t.animate_filters(window);
         }
         let max_width_px = self.max_content_width_px(window, &pal);
@@ -1052,7 +958,19 @@ impl Render for ViewerView {
             - if self.sidebar_open { sidebar::WIDTH } else { 0.0 })
             .max(320.0);
 
+        self.images.update(cx, |images, _| images.begin_frame());
+        let layout = (
+            max_width_px
+                .unwrap_or(available_pane_px)
+                .min(available_pane_px - 80.),
+            self.font_size,
+        );
+        if self.markdown_layout.replace(layout) != Some(layout) {
+            self.markdown_list.remeasure();
+        }
+
         div()
+            .image_cache(self.images.clone())
             .id("mkdn-viewer-root")
             .key_context("MkdnViewer")
             .track_focus(&self.focus_handle)
@@ -1172,4 +1090,15 @@ fn resolve_initial_target(arg: Option<PathBuf>) -> (PathBuf, Option<PathBuf>) {
     } else {
         (cwd, Some(canonical))
     }
+}
+
+fn decode_local_path(path: &str) -> String {
+    percent_encoding::percent_decode_str(path)
+        .decode_utf8_lossy()
+        .into_owned()
+}
+
+#[test]
+fn decode_path_keeps_query_punctuation() {
+    assert_eq!(decode_local_path("C++/A&B=x%20y.md"), "C++/A&B=x y.md");
 }

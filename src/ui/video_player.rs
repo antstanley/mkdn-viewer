@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, MouseButton, MouseDownEvent, ObjectFit, Pixels,
-    SharedString, canvas, div, img, prelude::*, px, relative, surface,
+    SharedString, canvas, div, img, prelude::*, px, relative,
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -244,11 +244,8 @@ pub fn render_video_card(
     let init_loop = opts.loop_video;
 
     // Video frame layer: live zero-copy NV12 CVPixelBuffer surface OR poster / auto-generated first frame
-    let stage_visual: AnyElement = if let Some(frame) = player.and_then(|p| p.current_frame.clone()) {
-        surface(frame)
-            .size_full()
-            .object_fit(ObjectFit::Contain)
-            .into_any_element()
+    let stage_visual: AnyElement = if let Some(surface) = player.and_then(|p| p.surface_view.clone()) {
+        surface.into_any_element()
     } else if let Some(poster) = poster {
         match poster {
             VideoPoster::Local(p) => img(p)

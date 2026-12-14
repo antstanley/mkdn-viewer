@@ -17,12 +17,13 @@ path = "src/main.rs"
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
 csv = "1.4"
-flate2 = "1"
+flate2 = { version = "1", features = ["zlib-rs"] }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 merman = { version = "0.12.3", default-features = false, features = ["all-diagrams", "svg", "layout-dagre", "layout-elk", "layout-cytoscape", "math"] }
 notify = "9.0.0"
+percent-encoding = "2"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 regex = "1.11"
 resvg = "0.51.0"

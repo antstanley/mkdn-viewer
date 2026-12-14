@@ -77,45 +77,7 @@ impl VideoSource {
     }
 }
 
-fn extension_of_src(src: &str) -> Option<String> {
-    let clean = src.split(['?', '#']).next().unwrap_or(src);
-    Path::new(clean)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-}
-
-/// Video extensions natively decoded on Apple Silicon via AVFoundation + VideoToolbox.
-pub fn is_native_video_path(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("mp4" | "mov" | "m4v")
-    )
-}
-
-/// True for native AVFoundation local files OR remote HTTPS MP4/MOV/M4V/HLS streams.
-pub fn is_native_video_src(src: &str) -> bool {
-    matches!(
-        extension_of_src(src).as_deref(),
-        Some("mp4" | "mov" | "m4v" | "m3u8")
-    )
-}
-
-/// Video extensions rendered as clean fallback media cards (open in external player).
-pub fn is_fallback_video_src(src: &str) -> bool {
-    matches!(
-        extension_of_src(src).as_deref(),
-        Some("webm" | "mkv" | "avi" | "ogv" | "flv" | "wmv")
-    )
-}
-
-/// True for any video file path or URL (native AVFoundation or fallback container).
-pub fn is_any_video_src(src: &str) -> bool {
-    is_native_video_src(src) || is_fallback_video_src(src)
-}
+pub use crate::video_kind::*;
 
 /// Formats seconds as `m:ss` (or `h:mm:ss` when >= 1 hour).
 pub fn format_timestamp(secs: f64) -> String {
@@ -149,12 +111,12 @@ fn preview_cache() -> &'static Mutex<HashMap<(PathBuf, u64), Arc<VideoPreview>>>
     PREVIEW_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn file_mtime_secs(path: &Path) -> u64 {
+fn file_mtime_ns(path: &Path) -> u64 {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos() as u64)
         .unwrap_or(0)
 }
 
@@ -264,7 +226,7 @@ fn generate_first_frame_thumbnail(asset: &AVAsset) -> Option<Arc<RenderImage>> {
 /// Probes dimensions, duration, and generates (or retrieves cached) first-frame thumbnail
 /// for a local AVFoundation-compatible video file.
 pub fn probe_video_preview(path: &Path) -> Result<Arc<VideoPreview>> {
-    let key = (path.to_path_buf(), file_mtime_secs(path));
+    let key = (path.to_path_buf(), file_mtime_ns(path));
     if let Ok(guard) = preview_cache().lock() {
         if let Some(hit) = guard.get(&key) {
             return Ok(hit.clone());
@@ -301,6 +263,22 @@ pub fn probe_video_preview(path: &Path) -> Result<Arc<VideoPreview>> {
     Ok(preview)
 }
 
+/// The surface receives frame notifications independently of the transport controls.
+pub struct VideoSurface(CFRetained<CVPixelBuffer>);
+
+impl gpui::Render for VideoSurface {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::prelude::*;
+        gpui::surface(self.0.clone())
+            .size_full()
+            .object_fit(gpui::ObjectFit::Contain)
+    }
+}
+
 /// Live hardware-accelerated macOS `AVPlayer` feeding zero-copy NV12 `CVPixelBuffer`s directly
 /// to GPUI's Metal `gpui::surface(...)` element.
 pub struct InlineVideoPlayer {
@@ -308,6 +286,7 @@ pub struct InlineVideoPlayer {
     item: Retained<AVPlayerItem>,
     output: Retained<AVPlayerItemVideoOutput>,
     pub current_frame: Option<CFRetained<CVPixelBuffer>>,
+    pub surface_view: Option<gpui::Entity<VideoSurface>>,
     pub preview: Arc<VideoPreview>,
     pub is_playing: bool,
     pub is_muted: bool,
@@ -390,6 +369,7 @@ impl InlineVideoPlayer {
             item,
             output,
             current_frame: None,
+            surface_view: None,
             preview,
             is_playing: autoplay,
             is_muted: initial_muted,
@@ -472,6 +452,23 @@ impl InlineVideoPlayer {
         }
         self.current_time = clamped;
         self.scrub_pull_retries = 18;
+    }
+
+    pub fn update_surface(&mut self, cx: &mut gpui::App) -> bool {
+        use gpui::AppContext;
+        let Some(frame) = self.current_frame.clone() else {
+            return false;
+        };
+        if let Some(view) = &self.surface_view {
+            view.update(cx, |surface, cx| {
+                surface.0 = frame;
+                cx.notify();
+            });
+            false
+        } else {
+            self.surface_view = Some(cx.new(|_| VideoSurface(frame)));
+            true
+        }
     }
 
     /// Pulls the latest hardware-decoded `CVPixelBuffer` and advances playback clock/loop state.
@@ -585,22 +582,6 @@ impl Drop for InlineVideoPlayer {
             self.player.pause();
             self.item.removeOutput(&self.output);
         }
-    }
-}
-
-/// Identifies a known external video hosting platform from an `<iframe>` or link URL.
-pub fn detect_video_embed_platform(url: &str) -> Option<&'static str> {
-    let lower = url.to_ascii_lowercase();
-    if lower.contains("youtube.com") || lower.contains("youtu.be") || lower.contains("youtube-nocookie.com") {
-        Some("YouTube")
-    } else if lower.contains("vimeo.com") {
-        Some("Vimeo")
-    } else if lower.contains("loom.com") {
-        Some("Loom")
-    } else if lower.contains("twitch.tv") {
-        Some("Twitch")
-    } else {
-        None
     }
 }
 

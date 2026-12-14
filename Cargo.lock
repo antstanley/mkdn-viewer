@@ -3566,6 +3566,7 @@ dependencies = [
  "objc2-core-media",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "percent-encoding",
  "pulldown-cmark",
  "regex",
  "resvg 0.51.0",

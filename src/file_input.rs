@@ -9,6 +9,13 @@ pub fn is_gzip(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gz"))
 }
 
+fn compressed(path: &Path) -> bool {
+    is_gzip(path)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("svgz"))
+}
+
 pub fn extension(path: &Path) -> Option<&str> {
     let inner = if is_gzip(path) {
         Path::new(path.file_stem()?)
@@ -28,7 +35,7 @@ impl<R: Read> Read for Limited<R> {
             if self.0.get_mut().read(&mut [0])? != 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Decompressed document exceeds 512 MiB",
+                    "Decompressed document exceeds size limit",
                 ));
             }
             return Ok(0);
@@ -38,18 +45,37 @@ impl<R: Read> Read for Limited<R> {
 }
 
 pub fn open(path: &Path) -> io::Result<Box<dyn Read>> {
+    open_limited(path, 512 * 1024 * 1024)
+}
+
+pub(crate) fn open_limited(path: &Path, max_bytes: u64) -> io::Result<Box<dyn Read>> {
     let file = File::open(path)?;
-    if is_gzip(path) {
+    if compressed(path) {
         Ok(Box::new(Limited(
-            MultiGzDecoder::new(file).take(512 * 1024 * 1024),
+            MultiGzDecoder::new(file).take(max_bytes),
         )))
     } else {
         Ok(Box::new(file))
     }
 }
 
+pub struct Cancellable<R> {
+    pub reader: R,
+    pub owner: std::sync::Weak<()>,
+}
+
+impl<R: Read> Read for Cancellable<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.owner.strong_count() == 0 {
+            return Err(io::Error::other("Read cancelled"));
+        }
+        let len = buf.len().min(128 * 1024);
+        self.reader.read(&mut buf[..len])
+    }
+}
+
 pub fn text(path: &Path) -> io::Result<String> {
-    if !is_gzip(path) {
+    if !compressed(path) {
         return std::fs::read_to_string(path);
     }
     let mut text = String::new();
@@ -65,11 +91,17 @@ pub struct MediaPath {
 }
 
 impl MediaPath {
-    pub fn open(path: &Path) -> io::Result<Self> {
+    pub fn open(path: &Path, owner: std::sync::Weak<()>) -> io::Result<Self> {
         let decoded = if is_gzip(path) {
             let suffix = format!(".{}", extension(path).unwrap_or_default());
             let mut output = tempfile::Builder::new().suffix(&suffix).tempfile()?;
-            io::copy(&mut open(path)?, &mut output)?;
+            io::copy(
+                &mut Cancellable {
+                    reader: open(path)?,
+                    owner,
+                },
+                &mut output,
+            )?;
             Some(output.into_temp_path())
         } else {
             None
@@ -104,6 +136,9 @@ mod tests {
 
     #[test]
     fn text_members_and_inner_extensions() {
+        let svg = gzip_fixture(".SVGZ", &[b"<svg/>"]);
+        assert_eq!(text(svg.path()).unwrap(), "<svg/>");
+        assert_eq!(classify_path(svg.path()), FileKind::Svg);
         let file = gzip_fixture(".md.GZ", &[b"# Heading\n", "Café".as_bytes()]);
         assert_eq!(classify_path(file.path()), FileKind::Markdown);
         assert_eq!(text(file.path()).unwrap(), "# Heading\nCafé");
@@ -144,7 +179,8 @@ mod tests {
     #[test]
     fn media_temp_file_is_removed_on_drop() {
         let file = gzip_fixture(".png.gz", &[b"\x89PNG"]);
-        let media = MediaPath::open(file.path()).unwrap();
+        let owner = std::sync::Arc::new(());
+        let media = MediaPath::open(file.path(), std::sync::Arc::downgrade(&owner)).unwrap();
         let decoded = media.path().to_path_buf();
         assert_eq!(extension(&decoded), Some("png"));
         assert_eq!(std::fs::read(&decoded).unwrap(), b"\x89PNG");

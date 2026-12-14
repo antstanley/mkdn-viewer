@@ -1,12 +1,13 @@
 use anyhow::{Result, anyhow};
-use block2::RcBlock;
 use gpui::http_client::{
     AsyncBody, HttpClient, Request, RequestTimeout, Response, StatusCode, Url, http::HeaderValue,
 };
 use objc2::rc::Retained;
+use objc2::{AnyThread, DefinedClass, define_class, msg_send, runtime::ProtocolObject};
 use objc2_foundation::{
-    NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSString, NSURL, NSURLResponse,
-    NSURLSession, NSURLSessionDataTask,
+    NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSObject, NSObjectProtocol, NSString,
+    NSURL, NSURLResponse, NSURLSession, NSURLSessionConfiguration, NSURLSessionDataDelegate,
+    NSURLSessionDataTask, NSURLSessionDelegate, NSURLSessionTask, NSURLSessionTaskDelegate,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -151,24 +152,23 @@ impl HttpClient for NsUrlSessionHttpClient {
             result: None,
             waker: None,
         }));
-        let slot_cb = slot.clone();
-        let url_for_err = uri_str.clone();
-
-        let block = RcBlock::new(
-            move |data: *mut NSData, resp: *mut NSURLResponse, err: *mut NSError| {
-                let outcome = parse_nsurl_completion(data, resp, err, &url_for_err);
-                if let Ok(mut guard) = slot_cb.lock() {
-                    guard.result = Some(outcome);
-                    if let Some(waker) = guard.waker.take() {
-                        waker.wake();
-                    }
-                }
-            },
-        );
-
-        let session = NSURLSession::sharedSession();
-        let task = unsafe { session.dataTaskWithRequest_completionHandler(&ns_req, &block) };
+        let delegate = DownloadDelegate::alloc().set_ivars(DownloadState {
+            slot: slot.clone(),
+            url: uri_str,
+            body: Mutex::new(Some(Vec::new())),
+        });
+        // SAFETY: NSObject init, with Foundation's default serial delegate queue.
+        let delegate: Retained<DownloadDelegate> = unsafe { msg_send![super(delegate), init] };
+        let session = unsafe {
+            NSURLSession::sessionWithConfiguration_delegate_delegateQueue(
+                &NSURLSessionConfiguration::ephemeralSessionConfiguration(),
+                Some(ProtocolObject::from_ref(&*delegate)),
+                None,
+            )
+        };
+        let task = session.dataTaskWithRequest(&ns_req);
         task.resume();
+        session.finishTasksAndInvalidate();
 
         Box::pin(NsUrlTaskFuture {
             slot,
@@ -177,24 +177,74 @@ impl HttpClient for NsUrlSessionHttpClient {
     }
 }
 
-fn parse_nsurl_completion(
-    data: *mut NSData,
-    resp: *mut NSURLResponse,
-    err: *mut NSError,
+struct DownloadState {
+    slot: Arc<Mutex<CompletionSlot>>,
+    url: String,
+    body: Mutex<Option<Vec<u8>>>,
+}
+
+fn accepts_chunk(received: usize, incoming: usize) -> bool {
+    incoming <= MAX_REMOTE_ASSET_BYTES.saturating_sub(received)
+}
+
+define_class!(
+    // SAFETY: NSObject has no extra subclassing requirements. All shared state
+    // is immutable or synchronized, and Foundation owns the delegate until invalidation.
+    #[unsafe(super(NSObject))]
+    #[ivars = DownloadState]
+    struct DownloadDelegate;
+
+    unsafe impl NSObjectProtocol for DownloadDelegate {}
+    unsafe impl NSURLSessionDelegate for DownloadDelegate {}
+    unsafe impl NSURLSessionDataDelegate for DownloadDelegate {
+        #[unsafe(method(URLSession:dataTask:didReceiveData:))]
+        fn receive(&self, _: &NSURLSession, task: &NSURLSessionDataTask, data: &NSData) {
+            let mut guard = self.ivars().body.lock().unwrap();
+            if let Some(bytes) = guard.as_mut() {
+                if accepts_chunk(bytes.len(), data.len()) {
+                    bytes.extend(data.to_vec());
+                } else {
+                    *guard = None;
+                    drop(guard);
+                    task.cancel();
+                }
+            }
+        }
+    }
+    unsafe impl NSURLSessionTaskDelegate for DownloadDelegate {
+        #[unsafe(method(URLSession:task:didCompleteWithError:))]
+        fn complete(&self, _: &NSURLSession, task: &NSURLSessionTask, error: Option<&NSError>) {
+            let state = self.ivars();
+            let url = &state.url;
+            let result = match state.body.lock().unwrap().take() {
+                None => Err(anyhow!("remote asset {url} exceeds 25 MiB limit")),
+                Some(_) if error.is_some() => Err(anyhow!(
+                    "failed to fetch {url}: {}",
+                    error.unwrap().localizedDescription()
+                )),
+                Some(bytes) => build_response(bytes, task.response().as_deref(), url),
+            };
+            let mut guard = state.slot.lock().unwrap();
+            guard.result = Some(result);
+            let waker = guard.waker.take();
+            drop(guard);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
+    }
+);
+
+fn build_response(
+    bytes: Vec<u8>,
+    resp: Option<&NSURLResponse>,
     url: &str,
 ) -> Result<Response<AsyncBody>> {
-    if !err.is_null() {
-        let ns_err = unsafe { &*err };
-        let desc = ns_err.localizedDescription().to_string();
-        return Err(anyhow!("failed to fetch {url}: {desc}"));
-    }
-
     let mut status = StatusCode::OK;
     let mut content_type: Option<String> = None;
     let mut content_length: Option<String> = None;
 
-    if !resp.is_null() {
-        let ns_resp = unsafe { &*resp };
+    if let Some(ns_resp) = resp {
         if let Some(http_resp) = ns_resp.downcast_ref::<NSHTTPURLResponse>() {
             let code = http_resp.statusCode();
             if let Ok(u16_code) = u16::try_from(code) {
@@ -210,19 +260,6 @@ fn parse_nsurl_completion(
                 .map(|s| s.to_string());
         }
     }
-
-    let bytes = if !data.is_null() {
-        let ns_data = unsafe { &*data };
-        if ns_data.len() > MAX_REMOTE_ASSET_BYTES {
-            return Err(anyhow!(
-                "remote asset {url} exceeds {} MiB limit",
-                MAX_REMOTE_ASSET_BYTES / (1024 * 1024)
-            ));
-        }
-        ns_data.to_vec()
-    } else {
-        Vec::new()
-    };
 
     let mut builder = Response::builder().status(status);
     if let Some(ct) = content_type {
@@ -240,6 +277,13 @@ fn parse_nsurl_completion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_budget_checks_each_chunk() {
+        assert!(accepts_chunk(MAX_REMOTE_ASSET_BYTES - 1, 1));
+        assert!(!accepts_chunk(MAX_REMOTE_ASSET_BYTES - 1, 2));
+        assert!(!accepts_chunk(0, usize::MAX));
+    }
 
     #[test]
     fn validates_remote_http_and_https_schemes() {
@@ -286,6 +330,9 @@ mod tests {
             _ => panic!("expected buffered bytes body"),
         };
         let text = std::str::from_utf8(&body_bytes).expect("valid utf8 svg");
-        assert!(text.contains("<svg"), "expected SVG markup from GitHub raw URL");
+        assert!(
+            text.contains("<svg"),
+            "expected SVG markup from GitHub raw URL"
+        );
     }
 }

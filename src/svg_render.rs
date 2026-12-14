@@ -24,7 +24,7 @@ const RETINA_SCALE: f32 = 2.0;
 #[derive(Clone)]
 pub struct RenderedSvg {
     /// Default pre-rendered raster image (capped at 2048px; used for non-interactive SVGs/thumbnails).
-    pub image: Arc<RenderImage>,
+    preview: OnceLock<Result<Arc<RenderImage>, String>>,
     /// Retained vector scene tree for crisp on-demand zoom/pan rasterization at any magnification.
     pub tree: Arc<usvg::Tree>,
     /// Stable hash of SVG bytes + theme + resources dir for viewport tile cache keys.
@@ -52,12 +52,12 @@ enum TileCacheKey {
     Whole {
         content_hash: u64,
         zoom_milli: u32,
-        dpr_centi: u32,
+        dpr_bits: u32,
     },
     Crop {
         content_hash: u64,
         zoom_milli: u32,
-        dpr_centi: u32,
+        dpr_bits: u32,
         x: i32,
         y: i32,
         w: i32,
@@ -108,7 +108,17 @@ impl TileCacheState {
             self.evicted.push(old.tile.image);
         }
 
-        while self.entries.len() > MAX_CACHED_TILES {
+        while self.entries.len() > MAX_CACHED_TILES
+            || self
+                .entries
+                .values()
+                .map(|e| {
+                    let size = e.tile.image.size(0);
+                    size.width.0 as u64 * size.height.0 as u64 * 4
+                })
+                .sum::<u64>()
+                > 128 * 1024 * 1024
+        {
             let oldest_key = self
                 .entries
                 .iter()
@@ -166,6 +176,24 @@ fn rasterize_tree_region(
 }
 
 impl RenderedSvg {
+    pub fn preview(&self) -> Result<Arc<RenderImage>> {
+        self.preview
+            .get_or_init(|| {
+                let scale = RETINA_SCALE
+                    .min(MAX_PREVIEW_RASTER_DIM / self.logical_width.max(self.logical_height));
+                let dim = |n: f32| (n * scale).ceil().clamp(1., MAX_PREVIEW_RASTER_DIM) as u32;
+                rasterize_tree_region(
+                    &self.tree,
+                    dim(self.logical_width),
+                    dim(self.logical_height),
+                    Transform::from_scale(scale, scale),
+                )
+                .map_err(|err| err.to_string())
+            })
+            .clone()
+            .map_err(anyhow::Error::msg)
+    }
+
     /// Rasterizes the visible portion of this SVG at full Retina sharpness for any zoom/pan state.
     ///
     /// - When the entire scaled diagram fits within `WHOLE_TILE_MAX_PX`, rasterizes the whole diagram
@@ -183,11 +211,17 @@ impl RenderedSvg {
         scale_factor: f32,
     ) -> Result<Option<ViewportTile>> {
         let zoom = zoom.clamp(0.05, 8.0);
-        let dpr = scale_factor.clamp(1.0, 3.0);
+        // Keep the full visible rectangle even when its physical dimensions exceed
+        // the single-texture budget. Only reduce density when the view requires it.
+        let visible = viewport_w
+            .min(self.logical_width * zoom)
+            .max(viewport_h.min(self.logical_height * zoom))
+            .max(1.);
+        let dpr = scale_factor.clamp(1.0, 3.0).min(MAX_CROP_TILE_PX / visible);
         let scaled_w = (self.logical_width * zoom).max(1.0);
         let scaled_h = (self.logical_height * zoom).max(1.0);
         let zoom_milli = (zoom * 1000.0).round() as u32;
-        let dpr_centi = (dpr * 100.0).round() as u32;
+        let dpr_bits = dpr.to_bits();
 
         let full_px_w = (scaled_w * dpr).ceil();
         let full_px_h = (scaled_h * dpr).ceil();
@@ -196,7 +230,7 @@ impl RenderedSvg {
             let key = TileCacheKey::Whole {
                 content_hash: self.content_hash,
                 zoom_milli,
-                dpr_centi,
+                dpr_bits,
             };
             if let Ok(mut guard) = tile_cache().lock() {
                 if let Some(hit) = guard.get(&key) {
@@ -258,7 +292,7 @@ impl RenderedSvg {
         let key = TileCacheKey::Crop {
             content_hash: self.content_hash,
             zoom_milli,
-            dpr_centi,
+            dpr_bits,
             x: tile_left.round() as i32,
             y: tile_top.round() as i32,
             w: tile_w.round() as i32,
@@ -337,7 +371,7 @@ pub fn render_svg_bytes(
     let rendered = Arc::new(render_svg_uncached(bytes, theme, resources_dir, key)?);
 
     if let Ok(mut guard) = cache().lock() {
-        if guard.len() > 256 {
+        if guard.len() >= 16 {
             guard.clear();
         }
         guard.insert(key, rendered.clone());
@@ -402,21 +436,8 @@ fn render_svg_uncached(
     let logical_width = svg_size.width().max(1.0);
     let logical_height = svg_size.height().max(1.0);
 
-    let mut scale = RETINA_SCALE;
-    if logical_width * scale > MAX_PREVIEW_RASTER_DIM {
-        scale = MAX_PREVIEW_RASTER_DIM / logical_width;
-    }
-    if logical_height * scale > MAX_PREVIEW_RASTER_DIM {
-        scale = scale.min(MAX_PREVIEW_RASTER_DIM / logical_height);
-    }
-    scale = scale.max(0.25);
-
-    let px_w = (logical_width * scale).ceil().max(1.0) as u32;
-    let px_h = (logical_height * scale).ceil().max(1.0) as u32;
-    let image = rasterize_tree_region(&tree, px_w, px_h, Transform::from_scale(scale, scale))?;
-
     Ok(RenderedSvg {
-        image,
+        preview: OnceLock::new(),
         tree,
         content_hash,
         logical_width,
@@ -516,6 +537,29 @@ mod tests {
         let dark = render_svg_bytes(svg, ThemeMode::Dark, None).expect("dark SVG render");
         assert_eq!(dark.logical_width, 240.0);
         assert_eq!(dark.logical_height, 120.0);
+    }
+
+    #[test]
+    fn retina_tile_covers_view_and_preview_is_lazy_and_bounded() {
+        let svg = render_svg_bytes(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="400"/>"#,
+            ThemeMode::Light,
+            None,
+        )
+        .unwrap();
+        let tile = svg
+            .render_viewport(1600., 500., 50., 50., 1., 2.)
+            .unwrap()
+            .unwrap();
+        assert!(tile.origin_x <= 0.01 && tile.width >= 1499.99);
+        let huge = render_svg_bytes(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="40000" height="40000"/>"#,
+            ThemeMode::Dark,
+            None,
+        )
+        .unwrap();
+        assert!(huge.preview.get().is_none());
+        assert!(huge.preview().unwrap().size(0).width.0 <= 2048);
     }
 
     #[test]

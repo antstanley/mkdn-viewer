@@ -3,9 +3,7 @@ use std::collections::HashSet;
 
 use crate::frontmatter::{Frontmatter, PropertyValue};
 use crate::theme::{ThemePalette, TypeScale};
-use crate::ui::blocks::{
-    RenderCtx, render_block, render_code_block_element, render_code_view, render_footnotes,
-};
+use crate::ui::blocks::{RenderCtx, render_block_chunk, render_code_view, render_footnotes};
 use crate::ui::diagram::{
     render_zoom_controls, render_zoomable_svg_canvas, resolve_effective_viewport,
 };
@@ -20,6 +18,16 @@ pub fn render_content_pane(
     available_pane_px: f32,
     cx: &mut Context<ViewerView>,
 ) -> impl IntoElement {
+    if view.load.is_some() {
+        return div()
+            .flex_1()
+            .h_full()
+            .bg(pal.canvas_bg)
+            .p_4()
+            .text_color(pal.text_muted)
+            .child("Loading…")
+            .into_any_element();
+    }
     let scale = TypeScale::from_base(view.font_size);
     let standalone = matches!(
         view.document,
@@ -41,81 +49,137 @@ pub fn render_content_pane(
     let mut scroll_children: Vec<gpui::AnyElement> = Vec::new();
     match &view.document {
         ActiveDocument::Table(table) => return table.render(pal, available_pane_px, cx),
-        ActiveDocument::Markdown {
-            path, raw, parsed, ..
-        } => {
+        ActiveDocument::Markdown { raw, .. } => {
             if view.show_raw {
-                scroll_children.push(wrap_centered(render_code_block_element(
-                    "raw-markdown-source",
-                    Some("markdown"),
-                    raw,
-                    pal,
-                    scale,
-                    view.copied_block.as_ref().map(|(id, _)| id.as_str()),
-                    cx,
-                )));
-                scroll_children.push(div().h(px(80.0)).into_any_element());
+                return div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .bg(pal.canvas_bg)
+                    .items_center()
+                    .px(px(READING_PADDING))
+                    .py(px(32.))
+                    .text_color(pal.text_primary)
+                    .child(
+                        render_code_view(
+                            "raw-markdown-source",
+                            Some("markdown"),
+                            raw,
+                            pal,
+                            scale,
+                            view.copied_block.as_ref().map(|(id, _)| id.as_str()),
+                            &view.render_cache,
+                            cx,
+                        )
+                        .h_full()
+                        .when_some(max_width_px, |el, w| el.max_w(px(w)))
+                        .border_1()
+                        .border_color(pal.border)
+                        .rounded(px(9.)),
+                    )
+                    .into_any_element();
             } else {
-                let base_dir = path.parent().map(|p| p.to_path_buf());
-                let mut visited_embeds = HashSet::new();
-                visited_embeds.insert(path.clone());
-
-                // 1. Frontmatter properties card (index 0 when present — matches heading_indices offset)
-                if let Some(ref fm) = parsed.frontmatter {
-                    scroll_children.push(wrap_centered(
-                        div()
-                            .w_full()
-                            .mb(px(scale.base * 1.4))
-                            .child(render_frontmatter_card(
-                                fm,
-                                view.frontmatter_expanded,
-                                pal,
-                                scale,
-                                cx,
-                            ))
-                            .into_any_element(),
-                    ));
-                }
-
-                // 2. Document blocks as direct scroll children so `#anchor` jumps hit exact block indices!
-                let column_width = (available_pane_px - 2.0 * READING_PADDING).max(320.0);
-                let rctx = RenderCtx {
-                    pal,
-                    scale,
-                    nested: false,
-                    max_media_width: max_width_px.unwrap_or(column_width).min(column_width),
-                    base_dir: base_dir.as_deref(),
-                    file_tree: &view.file_tree,
-                    active_file: view.active_file.as_deref(),
-                    toggled_blocks: &view.toggled_blocks,
-                    diagram_states: &view.diagram_states,
-                    active_drag_id: view
-                        .active_diagram_drag
-                        .as_ref()
-                        .map(|d| d.diagram_id.as_str()),
-                    video_players: &view.video_players,
-                    copied_block_id: view.copied_block.as_ref().map(|(id, _)| id.as_str()),
-                    visited_embeds: &visited_embeds,
-                };
-
-                for (idx, block) in parsed.blocks.iter().enumerate() {
-                    let id_prefix = format!("b{idx}");
-                    let is_first = idx == 0;
-                    let block_el = render_block(block, &id_prefix, is_first, false, &rctx, cx);
-                    scroll_children.push(wrap_centered(block_el));
-                }
-
-                // 3. Footnotes section
-                if !parsed.footnotes.is_empty() {
-                    scroll_children.push(wrap_centered(render_footnotes(
-                        &parsed.footnotes,
-                        &rctx,
-                        cx,
-                    )));
-                }
-
-                // Comfortable bottom breathing room
-                scroll_children.push(div().h(px(80.0)).into_any_element());
+                let colors = pal.clone();
+                let column_width = (available_pane_px - 2.0 * READING_PADDING).max(1.0);
+                let media_width = max_width_px.unwrap_or(column_width).min(column_width);
+                return div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .bg(pal.canvas_bg)
+                    .font_family(pal.prose_font)
+                    .text_size(px(scale.base))
+                    .line_height(px(scale.body_lh))
+                    .text_color(pal.text_primary)
+                    .child(
+                        gpui::list(
+                            view.markdown_list.clone(),
+                            cx.processor(move |v, i: usize, _, cx| {
+                                let ActiveDocument::Markdown { path, parsed, rows, .. } = &v.document
+                                else {
+                                    return div().into_any_element();
+                                };
+                                let visited = HashSet::from([path.clone()]);
+                                let rctx = RenderCtx {
+                                    pal: &colors,
+                                    scale,
+                                    nested: false,
+                                    max_media_width: media_width,
+                                    base_dir: path.parent(),
+                                    file_tree: &v.file_tree,
+                                    active_file: Some(path),
+                                    toggled_blocks: &v.toggled_blocks,
+                                    diagram_states: &v.diagram_states,
+                                    active_drag_id: v
+                                        .active_diagram_drag
+                                        .as_ref()
+                                        .map(|d| d.diagram_id.as_str()),
+                                    video_players: &v.video_players,
+                                    copied_block_id: v
+                                        .copied_block
+                                        .as_ref()
+                                        .map(|(id, _)| id.as_str()),
+                                    visited_embeds: &visited,
+                                    cache: &v.render_cache,
+                                };
+                                let offset = usize::from(parsed.frontmatter.is_some());
+                                let child = if let Some(fm) =
+                                    parsed.frontmatter.as_ref().filter(|_| i == 0)
+                                {
+                                    div()
+                                        .w_full()
+                                        .pb(px(scale.base * 1.4))
+                                        .child(render_frontmatter_card(
+                                            fm,
+                                            v.frontmatter_expanded,
+                                            &colors,
+                                            scale,
+                                            cx,
+                                        ))
+                                        .into_any_element()
+                                } else if let Some(&(idx, first)) = rows.get(i - offset) {
+                                    render_block_chunk(
+                                        &parsed.blocks[idx],
+                                        &format!("b{idx}"),
+                                        idx == 0,
+                                        false,
+                                        Some(first),
+                                        &rctx,
+                                        cx,
+                                    )
+                                } else {
+                                    div()
+                                        .w_full()
+                                        .pb(px(80.))
+                                        .when(!parsed.footnotes.is_empty(), |el| {
+                                            el.child(render_footnotes(&parsed.footnotes, &rctx, cx))
+                                        })
+                                        .into_any_element()
+                                };
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .w_full()
+                                    .px(px(READING_PADDING))
+                                    .when(i == 0, |el| el.pt(px(32.)))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .w_full()
+                                            .min_w(px(0.))
+                                            .max_w(px(media_width))
+                                            .child(child),
+                                    )
+                                    .into_any_element()
+                            }),
+                        )
+                        .size_full(),
+                    )
+                    .into_any_element();
             }
         }
         ActiveDocument::Svg {
@@ -134,7 +198,6 @@ pub fn render_content_pane(
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "image.svg".to_string());
             let show_src = *show_source;
-            let raw_clone = raw.clone();
             let svg_diag_id = "standalone-svg";
             let svg_state = view.diagram_states.get(svg_diag_id);
             let svg_dragging = view
@@ -172,6 +235,7 @@ pub fn render_content_pane(
                     .flex_col()
                     .flex_none()
                     .w_full()
+                    .when(show_src, |el| el.h_full())
                     .child(
                         div()
                             .flex()
@@ -254,12 +318,15 @@ pub fn render_content_pane(
                         render_code_view(
                             "standalone-svg-src",
                             Some("xml"),
-                            &raw_clone,
+                            raw,
                             pal,
                             scale,
                             view.copied_block.as_ref().map(|(id, _)| id.as_str()),
+                            &view.render_cache,
                             cx,
                         )
+                        .flex_1()
+                        .min_h(px(0.))
                         .into_any_element()
                     } else {
                         match result {
@@ -315,7 +382,8 @@ pub fn render_content_pane(
             );
         }
         ActiveDocument::Video { path } => {
-            let file_name = path.original
+            let file_name = path
+                .original
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "video".to_string());
@@ -341,20 +409,20 @@ pub fn render_content_pane(
         }
         ActiveDocument::PlainText { path, raw } => {
             let ext = crate::file_input::extension(path);
-            scroll_children.push(
-                render_code_view(
-                    "plain-text-file",
-                    ext,
-                    raw,
-                    pal,
-                    scale,
-                    view.copied_block.as_ref().map(|(id, _)| id.as_str()),
-                    cx,
-                )
-                .flex_none()
-                .min_h(gpui::relative(1.0))
-                .into_any_element(),
-            );
+            return render_code_view(
+                "plain-text-file",
+                ext,
+                raw,
+                pal,
+                scale,
+                view.copied_block.as_ref().map(|(id, _)| id.as_str()),
+                &view.render_cache,
+                cx,
+            )
+            .flex_1()
+            .h_full()
+            .text_color(pal.text_primary)
+            .into_any_element();
         }
         ActiveDocument::Error { path, message } => {
             scroll_children.push(wrap_centered(
@@ -502,11 +570,11 @@ fn render_frontmatter_card(
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_color(pal.text_muted)
-                                .child(if expanded { "▾" } else { "▸" }),
-                        )
+                        .child(div().text_color(pal.text_muted).child(if expanded {
+                            "▾"
+                        } else {
+                            "▸"
+                        }))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -551,8 +619,8 @@ fn render_frontmatter_card(
                         )
                     })
                     .children(fm.properties.iter().enumerate().map(|(i, (key, val))| {
-                        let is_tags = key.eq_ignore_ascii_case("tags")
-                            || key.eq_ignore_ascii_case("tag");
+                        let is_tags =
+                            key.eq_ignore_ascii_case("tags") || key.eq_ignore_ascii_case("tag");
                         div()
                             .id(SharedString::from(format!("fm-prop-{i}")))
                             .flex()
@@ -595,8 +663,16 @@ fn render_property_value(
             .px(px(7.0))
             .py(px(1.5))
             .rounded(px(4.0))
-            .bg(if *b { pal.callout_tip.bg } else { pal.surface_code })
-            .text_color(if *b { pal.callout_tip.title } else { pal.text_muted })
+            .bg(if *b {
+                pal.callout_tip.bg
+            } else {
+                pal.surface_code
+            })
+            .text_color(if *b {
+                pal.callout_tip.title
+            } else {
+                pal.text_muted
+            })
             .child(if *b { "true" } else { "false" })
             .into_any_element(),
         PropertyValue::Null => div()

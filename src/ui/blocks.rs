@@ -6,8 +6,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::file_tree::{FileKind, FileTree, classify_path};
-use crate::highlight::highlight_code;
-use crate::markdown::inline::{InlineNode, build_styled_text, plain_text};
+use crate::highlight::{highlight_code, HighlightedLine};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use crate::markdown::ParsedDocument;
+use super::styled::build_styled_text;
+use crate::theme::ThemeMode;
+use crate::markdown::inline::{InlineNode, plain_text};
 use crate::markdown::obsidian::CalloutKind;
 use crate::markdown::{Block, FootnoteDef, TableAlign, TableData, parse_markdown};
 use crate::mermaid::render_mermaid;
@@ -24,8 +30,72 @@ use crate::ui::video_player::{
 };
 use crate::video::{InlineVideoPlayer, VideoSource};
 
+pub(super) struct Code {
+    pub(super) raw: Arc<str>,
+    language: Option<String>,
+    mode: ThemeMode,
+    lines: Vec<HighlightedLine>,
+    widest: Option<usize>,
+}
+
+impl Code {
+    pub(super) fn prepare(raw: Arc<str>, lang: Option<&str>, mode: ThemeMode) -> Self {
+        let lines = highlight_code(&raw, lang, mode);
+        let widest = lines
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, line)| line.text.len())
+            .map(|(i, _)| i);
+        Self {
+            raw,
+            language: lang.map(str::to_owned),
+            mode,
+            lines,
+            widest,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DocumentCache {
+    code: RefCell<HashMap<String, Rc<Code>>>,
+    notes: RefCell<HashMap<PathBuf, Rc<ParsedDocument>>>,
+    links: RefCell<HashMap<(PathBuf, String), Option<PathBuf>>>,
+}
+
+impl DocumentCache {
+    pub(super) fn clear_embeds(&self) {
+        self.notes.borrow_mut().clear();
+        self.links.borrow_mut().clear();
+    }
+
+    pub(super) fn insert_source(&self, code: Code) {
+        self.code
+            .borrow_mut()
+            .insert("plain-text-file".into(), Rc::new(code));
+    }
+
+    fn code(&self, id: &str, raw: &str, lang: Option<&str>, mode: ThemeMode) -> Rc<Code> {
+        let mut cache = self.code.borrow_mut();
+        if let Some(code) = cache.get(id)
+            && code.mode == mode
+            && code.language.as_deref() == lang
+            && (std::ptr::eq(code.raw.as_ref(), raw) || code.raw.as_ref() == raw)
+        {
+            return code.clone();
+        }
+        let code = Rc::new(Code::prepare(Arc::from(raw), lang, mode));
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(id.to_owned(), code.clone());
+        code
+    }
+}
+
 pub struct RenderCtx<'a> {
     pub pal: &'a ThemePalette,
+    pub(super) cache: &'a DocumentCache,
     pub scale: TypeScale,
     /// True when rendering blocks inside lists, callouts, blockquotes, details, or footnotes
     /// so inner margins stay compact and never create lopsided bottom gaps.
@@ -56,6 +126,20 @@ pub fn render_block(
     id_prefix: &str,
     is_first: bool,
     is_last: bool,
+    ctx: &RenderCtx<'_>,
+    cx: &mut Context<ViewerView>,
+) -> AnyElement {
+    render_block_chunk(block, id_prefix, is_first, is_last, None, ctx, cx)
+}
+
+pub(super) const LIST_CHUNK: usize = 16;
+
+pub(super) fn render_block_chunk(
+    block: &Block,
+    id_prefix: &str,
+    is_first: bool,
+    is_last: bool,
+    list_start: Option<usize>,
     ctx: &RenderCtx<'_>,
     cx: &mut Context<ViewerView>,
 ) -> AnyElement {
@@ -141,6 +225,7 @@ pub fn render_block(
                     pal,
                     sc,
                     ctx.copied_block_id,
+                    ctx.cache,
                     cx,
                 ))
                 .into_any_element()
@@ -343,12 +428,16 @@ pub fn render_block(
             start,
             items,
         } => {
-            let mt = if ctx.nested || is_first {
+            let first = list_start.unwrap_or(0);
+            let end = list_start.map_or(items.len(), |i| (i + LIST_CHUNK).min(items.len()));
+            let mt = if first > 0 {
+                sc.base * 0.42
+            } else if ctx.nested || is_first {
                 if ctx.nested { sc.base * 0.35 } else { 0.0 }
             } else {
                 sc.base * 0.2
             };
-            let mb = if ctx.nested && is_last {
+            let mb = if end < items.len() || (ctx.nested && is_last) {
                 0.0
             } else if ctx.nested {
                 sc.base * 0.35
@@ -365,7 +454,8 @@ pub fn render_block(
                 .mb(px(mb))
                 .gap(px(sc.base * 0.42))
                 .pl(px(6.0))
-                .children(items.iter().enumerate().map(|(i, item)| {
+                .children(items[first..end].iter().enumerate().map(|(local, item)| {
+                    let i = first + local;
                     let marker_top = (sc.body_lh - 16.0) * 0.5;
                     let marker: AnyElement = match item.checked {
                         Some(true) => div()
@@ -628,32 +718,34 @@ pub fn render_block(
     }
 }
 
-pub fn render_code_block_element(
+pub(super) fn render_code_block_element(
     id_prefix: &str,
     language: Option<&str>,
     code: &str,
     pal: &ThemePalette,
     scale: TypeScale,
     copied_block_id: Option<&str>,
+    cache: &DocumentCache,
     cx: &mut Context<ViewerView>,
 ) -> AnyElement {
-    render_code_view(id_prefix, language, code, pal, scale, copied_block_id, cx)
+    render_code_view(id_prefix, language, code, pal, scale, copied_block_id, cache, cx)
         .rounded(px(9.0))
         .border_1()
         .border_color(pal.border)
         .into_any_element()
 }
 
-pub fn render_code_view(
+pub(super) fn render_code_view(
     id_prefix: &str,
     language: Option<&str>,
     code: &str,
     pal: &ThemePalette,
     scale: TypeScale,
     copied_block_id: Option<&str>,
+    cache: &DocumentCache,
     cx: &mut Context<ViewerView>,
 ) -> gpui::Div {
-    let highlighted = highlight_code(code, language, pal.mode);
+    let highlighted = cache.code(id_prefix, code, language, pal.mode);
     let lang_label = language
         .filter(|l| !l.trim().is_empty())
         .unwrap_or("text")
@@ -662,8 +754,8 @@ pub fn render_code_view(
     let line_h = scale.code_block_lh;
     let is_copied = copied_block_id == Some(id_prefix);
     let copy_id = id_prefix.to_string();
-    let copy_payload = code.to_string();
-    let num_digits = highlighted.len().max(1).to_string().len().max(2);
+    let copy_payload = highlighted.raw.clone();
+    let num_digits = highlighted.lines.len().max(1).to_string().len().max(2);
     let gutter_w = (num_digits as f32 * code_font_size * 0.62) + 16.0;
 
     div()
@@ -719,49 +811,73 @@ pub fn render_code_view(
                             pal.text_secondary
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.copy_code(copy_id.clone(), copy_payload.clone(), cx);
+                            this.copy_code(copy_id.clone(), copy_payload.to_string(), cx);
                         }))
                         .child(if is_copied { "Copied ✓" } else { "Copy" }),
                 ),
         )
-        // Highlighted code lines in Nordwand Mono with horizontal scroll
-        .child(
-            div()
+        .child({
+            let color = pal.text_muted;
+            let line_element = move |i: usize, line: &HighlightedLine| {
+                let text =
+                    StyledText::new(line.text.clone()).with_highlights(line.highlights.clone());
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .h(px(line_h))
+                    .child(
+                        div()
+                            .w(px(gutter_w))
+                            .flex_shrink_0()
+                            .pr(px(14.))
+                            .text_right()
+                            .text_color(color)
+                            .child((i + 1).to_string()),
+                    )
+                    .child(div().whitespace_nowrap().child(text))
+            };
+            let body = div()
                 .id(SharedString::from(format!("code-scroll-{id_prefix}")))
                 .w_full()
-                .overflow_x_scroll()
-                .py(px(12.0))
-                .px(px(14.0))
+                .py(px(12.))
+                .px(px(14.))
                 .font_family(pal.mono_font)
                 .text_size(px(code_font_size))
-                .line_height(px(line_h))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .children(highlighted.into_iter().enumerate().map(|(line_idx, line)| {
-                            let st = if line.highlights.is_empty() {
-                                StyledText::new(line.text)
-                            } else {
-                                StyledText::new(line.text).with_highlights(line.highlights)
-                            };
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_start()
-                                .child(
-                                    div()
-                                        .w(px(gutter_w))
-                                        .flex_shrink_0()
-                                        .pr(px(14.0))
-                                        .text_right()
-                                        .text_color(pal.text_muted)
-                                        .child(format!("{}", line_idx + 1)),
-                                )
-                                .child(div().whitespace_nowrap().child(st))
-                        })),
-                ),
-        )
+                .line_height(px(line_h));
+            if matches!(
+                id_prefix,
+                "plain-text-file" | "raw-markdown-source" | "standalone-svg-src"
+            ) {
+                let widest = highlighted.widest;
+                body.flex_1().min_h(px(0.)).child(
+                    gpui::uniform_list(
+                        "source-lines",
+                        highlighted.lines.len(),
+                        move |range, _, _| {
+                            range
+                                .map(|i| line_element(i, &highlighted.lines[i]))
+                                .collect()
+                        },
+                    )
+                    .with_width_from_item(widest)
+                    .with_horizontal_sizing_behavior(
+                        gpui::ListHorizontalSizingBehavior::Unconstrained,
+                    )
+                    .size_full(),
+                )
+            } else {
+                body.overflow_x_scroll().child(
+                    div().flex().flex_col().children(
+                        highlighted
+                            .lines
+                            .iter()
+                            .enumerate()
+                            .map(|(i, line)| line_element(i, line)),
+                    ),
+                )
+            }
+        })
 }
 
 fn render_mermaid_block(
@@ -891,6 +1007,7 @@ fn render_mermaid_block(
                 pal,
                 sc,
                 ctx.copied_block_id,
+                ctx.cache,
                 cx,
             )
         } else {
@@ -925,6 +1042,7 @@ fn render_mermaid_block(
                         pal,
                         sc,
                         ctx.copied_block_id,
+                        ctx.cache,
                         cx,
                     ))
                     .into_any_element(),
@@ -1002,11 +1120,12 @@ fn render_inline_svg_block(
                 pal,
                 sc,
                 ctx.copied_block_id,
+                ctx.cache,
                 cx,
             )
         } else {
-            match rendered {
-                Ok(graphic) => {
+            match rendered.and_then(|g| g.preview().map(|preview| (g, preview))) {
+                Ok((graphic, preview)) => {
                     let max_w = (ctx.max_media_width - 36.0).max(200.0);
                     let w = graphic.logical_width.min(max_w);
                     let h = graphic.logical_height * (w / graphic.logical_width.max(1.0));
@@ -1017,7 +1136,7 @@ fn render_inline_svg_block(
                         .w_full()
                         .p_4()
                         .child(
-                            img(graphic.image.clone())
+                            img(preview)
                                 .w(px(w))
                                 .h(px(h))
                                 .object_fit(ObjectFit::Contain),
@@ -1074,8 +1193,10 @@ fn render_image_block(
 
     if let Some(ref local) = resolved_path {
         if classify_path(local) == FileKind::Svg {
-            return match render_svg_file(local, pal.mode) {
-                Ok(graphic) => {
+            return match render_svg_file(local, pal.mode)
+                .and_then(|g| g.preview().map(|preview| (g, preview)))
+            {
+                Ok((graphic, preview)) => {
                     let max_w = (ctx.max_media_width - 36.0).max(200.0);
                     let w = graphic.logical_width.min(max_w);
                     let h = graphic.logical_height * (w / graphic.logical_width.max(1.0));
@@ -1091,7 +1212,7 @@ fn render_image_block(
                         .border_1()
                         .border_color(pal.border)
                         .child(
-                            img(graphic.image.clone())
+                            img(preview)
                                 .w(px(w))
                                 .h(px(h))
                                 .object_fit(ObjectFit::Contain),
@@ -1218,7 +1339,17 @@ fn render_obsidian_embed(
 ) -> AnyElement {
     let pal = ctx.pal;
     let sc = ctx.scale;
-    let resolved = ctx.file_tree.resolve_wikilink(target, ctx.active_file);
+    let key = (
+        ctx.active_file.unwrap_or(Path::new("")).to_owned(),
+        target.to_owned(),
+    );
+    let resolved = ctx
+        .cache
+        .links
+        .borrow_mut()
+        .entry(key)
+        .or_insert_with(|| ctx.file_tree.resolve_wikilink(target, ctx.active_file))
+        .clone();
 
     let Some(path) = resolved else {
         return div()
@@ -1280,11 +1411,22 @@ fn render_obsidian_embed(
                     .into_any_element();
             }
 
-            let raw = match crate::file_input::text(&path) {
-                Ok(s) => s,
-                Err(_) => return div().into_any_element(),
+            let parsed = {
+                let mut notes = ctx.cache.notes.borrow_mut();
+                if let Some(parsed) = notes.get(&path) {
+                    parsed.clone()
+                } else {
+                    let Ok(raw) = crate::file_input::text(&path) else {
+                        return div().into_any_element();
+                    };
+                    let parsed = Rc::new(parse_markdown(&raw));
+                    if notes.len() >= 64 {
+                        notes.clear();
+                    }
+                    notes.insert(path.clone(), parsed.clone());
+                    parsed
+                }
             };
-            let parsed = parse_markdown(&raw);
             let mut next_visited = ctx.visited_embeds.clone();
             next_visited.insert(path.clone());
             let sub_ctx = RenderCtx {

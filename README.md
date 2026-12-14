@@ -102,6 +102,8 @@ cargo run -- examples/showcase.md
 cargo test
 ```
 
+See [Corpus benchmarks](benchmarks/README.md) for Criterion timings, peak heap measurements and full-corpus verification.
+
 ## License
 
 MIT License. Bundled **Nordwand Mono** font is licensed under the SIL Open Font License 1.1 (`assets/fonts/NordwandMono-OFL.txt`).

@@ -6,3 +6,4 @@
 !assets/**/*.png
 *.icns
 !assets/**/*.icns
+/benchmarks/target

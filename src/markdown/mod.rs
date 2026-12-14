@@ -124,6 +124,18 @@ pub struct ParsedDocument {
     pub heading_count: usize,
 }
 
+pub fn parse_indexed(raw: &str) -> (ParsedDocument, std::collections::HashMap<String, usize>) {
+    let parsed = parse_markdown(raw);
+    let mut headings = std::collections::HashMap::new();
+    let offset = usize::from(parsed.frontmatter.is_some());
+    for (idx, block) in parsed.blocks.iter().enumerate() {
+        if let crate::markdown::Block::Heading { slug, .. } = block {
+            headings.entry(slug.clone()).or_insert(idx + offset);
+        }
+    }
+    (parsed, headings)
+}
+
 pub fn parse_markdown(source: &str) -> ParsedDocument {
     let (frontmatter, body_raw) = extract_frontmatter(source);
     let cleaned = strip_obsidian_comments(body_raw);
@@ -141,8 +153,9 @@ pub fn parse_markdown(source: &str) -> ParsedDocument {
     options.insert(Options::ENABLE_SUBSCRIPT);
     options.insert(Options::ENABLE_WIKILINKS);
 
-    let events: Vec<Event<'_>> = Parser::new_ext(&cleaned, options).collect();
-    let mut cursor = EventCursor { events: &events, pos: 0 };
+    let mut cursor = EventCursor {
+        events: Parser::new_ext(&cleaned, options).peekable(),
+    };
     let mut footnotes = Vec::new();
     let blocks = cursor.parse_blocks(&mut footnotes);
 
@@ -204,22 +217,23 @@ fn compute_stats(blocks: &[Block]) -> (usize, usize) {
 }
 
 struct EventCursor<'a> {
-    events: &'a [Event<'a>],
-    pos: usize,
+    events: std::iter::Peekable<Parser<'a>>,
 }
 
 impl<'a> EventCursor<'a> {
-    fn peek(&self) -> Option<&Event<'a>> {
-        self.events.get(self.pos)
+    fn peek(&mut self) -> Option<&Event<'a>> {
+        self.events.peek()
     }
 
-    fn next(&mut self) -> Option<&Event<'a>> {
-        let ev = self.events.get(self.pos)?;
-        self.pos += 1;
-        Some(ev)
+    fn next(&mut self) -> Option<Event<'a>> {
+        self.events.next()
     }
 
     fn parse_blocks(&mut self, footnotes: &mut Vec<FootnoteDef>) -> Vec<Block> {
+        self.parse_until(footnotes, false)
+    }
+
+    fn parse_until(&mut self, footnotes: &mut Vec<FootnoteDef>, in_details: bool) -> Vec<Block> {
         let mut blocks = Vec::new();
         while let Some(ev) = self.peek() {
             match ev {
@@ -269,7 +283,7 @@ impl<'a> EventCursor<'a> {
                     while let Some(e) = self.next() {
                         match e {
                             Event::End(TagEnd::CodeBlock) => break,
-                            Event::Text(t) | Event::Code(t) => code.push_str(t),
+                            Event::Text(t) | Event::Code(t) => code.push_str(&t),
                             _ => {}
                         }
                     }
@@ -349,9 +363,12 @@ impl<'a> EventCursor<'a> {
                     while let Some(e) = self.next() {
                         match e {
                             Event::End(TagEnd::HtmlBlock) => break,
-                            Event::Html(h) | Event::Text(h) => html.push_str(h),
+                            Event::Html(h) | Event::Text(h) => html.push_str(&h),
                             _ => {}
                         }
+                    }
+                    if in_details && html.trim_start().starts_with("</details>") {
+                        break;
                     }
                     // Also handle multi-block `<details>...</details>` if split across HTML blocks
                     let trimmed = html.trim();
@@ -376,35 +393,7 @@ impl<'a> EventCursor<'a> {
                     } else if trimmed.starts_with("<details") && !trimmed.contains("</details>") {
                         // Collect following blocks until `</details>` HTML block
                         let summary = extract_summary_tag(trimmed).unwrap_or_else(|| "Details".to_string());
-                        let mut body_blocks = Vec::new();
-                        while let Some(next_ev) = self.peek() {
-                            if let Event::Start(Tag::HtmlBlock) = next_ev {
-                                // Peek ahead to check if this closes </details>
-                                let saved = self.pos;
-                                self.next();
-                                let mut chunk = String::new();
-                                while let Some(he) = self.next() {
-                                    match he {
-                                        Event::End(TagEnd::HtmlBlock) => break,
-                                        Event::Html(h) | Event::Text(h) => chunk.push_str(h),
-                                        _ => {}
-                                    }
-                                }
-                                if chunk.contains("</details>") {
-                                    break;
-                                } else {
-                                    self.pos = saved;
-                                }
-                            }
-                            if matches!(self.peek(), Some(Event::End(_)) | None) {
-                                break;
-                            }
-                            let next_block = self.parse_single_block(footnotes);
-                            if next_block.is_empty() {
-                                break;
-                            }
-                            body_blocks.extend(next_block);
-                        }
+                        let body_blocks = self.parse_until(footnotes, true);
                         blocks.push(Block::Details {
                             summary,
                             body_blocks,
@@ -469,64 +458,6 @@ impl<'a> EventCursor<'a> {
         blocks
     }
 
-    fn parse_single_block(&mut self, footnotes: &mut Vec<FootnoteDef>) -> Vec<Block> {
-        let start_pos = self.pos;
-        if let Some(Event::Start(Tag::Paragraph)) = self.peek() {
-            self.next();
-            return self.parse_paragraph_or_media();
-        }
-        if let Some(Event::Start(Tag::CodeBlock(_))) = self.peek() {
-            // Delegate via a single-item parse by grabbing until End
-            let mut single = Vec::new();
-            if let Some(Event::Start(Tag::CodeBlock(kind))) = self.next() {
-                let lang = match kind {
-                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().map(str::to_string),
-                    CodeBlockKind::Indented => None,
-                };
-                let mut code = String::new();
-                while let Some(e) = self.next() {
-                    match e {
-                        Event::End(TagEnd::CodeBlock) => break,
-                        Event::Text(t) | Event::Code(t) => code.push_str(t),
-                        _ => {}
-                    }
-                }
-                single.push(Block::CodeBlock { language: lang, code });
-            }
-            return single;
-        }
-        if let Some(Event::Start(Tag::List(start))) = self.peek() {
-            let ordered = start.is_some();
-            let start_num = start.unwrap_or(1);
-            self.next();
-            let mut items = Vec::new();
-            while let Some(e) = self.peek() {
-                match e {
-                    Event::End(TagEnd::List(_)) => {
-                        self.next();
-                        break;
-                    }
-                    Event::Start(Tag::Item) => {
-                        self.next();
-                        items.push(self.parse_list_item(footnotes));
-                    }
-                    _ => {
-                        self.next();
-                    }
-                }
-            }
-            return vec![Block::List {
-                ordered,
-                start: start_num,
-                items,
-            }];
-        }
-        if self.pos == start_pos {
-            self.next();
-        }
-        Vec::new()
-    }
-
     /// Parses a paragraph, promoting standalone images, inline `<svg>`, display math `$$`, or
     /// Obsidian `![[embeds]]` into first-class media blocks cleanly.
     fn parse_paragraph_or_media(&mut self) -> Vec<Block> {
@@ -583,7 +514,7 @@ impl<'a> EventCursor<'a> {
                             None
                         };
                         Block::ObsidianEmbed { target: src, alias }
-                    } else if crate::video::is_any_video_src(&src) {
+                    } else if crate::video_kind::is_any_video_src(&src) {
                         let caption = if !title.is_empty() {
                             Some(title)
                         } else if !alt.is_empty() {
@@ -633,7 +564,7 @@ impl<'a> EventCursor<'a> {
                                     match ev {
                                         Event::InlineHtml(h)
                                         | Event::Html(h)
-                                        | Event::Text(h) => svg_buf.push_str(h),
+                                        | Event::Text(h) => svg_buf.push_str(&h),
                                         Event::SoftBreak => svg_buf.push('\n'),
                                         _ => {}
                                     }
@@ -659,7 +590,7 @@ impl<'a> EventCursor<'a> {
                                     match ev {
                                         Event::InlineHtml(h)
                                         | Event::Html(h)
-                                        | Event::Text(h) => vid_buf.push_str(h),
+                                        | Event::Text(h) => vid_buf.push_str(&h),
                                         Event::SoftBreak => vid_buf.push('\n'),
                                         _ => {}
                                     }
@@ -707,8 +638,9 @@ impl<'a> EventCursor<'a> {
 
     fn parse_list_item(&mut self, footnotes: &mut Vec<FootnoteDef>) -> ListItem {
         let mut checked = None;
-        let mut blocks = Vec::new();
-        let mut loose_inlines: Vec<InlineNode> = Vec::new();
+        // A tight list item typically has one paragraph with one link.
+        let mut blocks = Vec::with_capacity(1);
+        let mut loose_inlines: Vec<InlineNode> = Vec::with_capacity(1);
 
         let flush_loose = |inlines: &mut Vec<InlineNode>, blocks: &mut Vec<Block>| {
             if !inlines.is_empty() {
@@ -817,7 +749,7 @@ impl<'a> EventCursor<'a> {
     }
 
     fn parse_inlines(&mut self, is_end: impl Fn(&Event<'a>) -> bool) -> Vec<InlineNode> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(1);
         while let Some(ev) = self.peek() {
             if is_end(ev) {
                 self.next();
@@ -838,11 +770,11 @@ impl<'a> EventCursor<'a> {
         match ev {
             Event::Text(t) => {
                 // Handle Obsidian `![[embed]]` or `[[wikilink]]` or `==highlight==` or `#tag`
-                parse_obsidian_text_inlines(t, out);
+                parse_obsidian_text_inlines(&t, out);
             }
             Event::Code(c) => out.push(InlineNode::Code(c.to_string())),
-            Event::InlineMath(m) => out.push(InlineNode::Math(prettify_latex_math(m))),
-            Event::DisplayMath(m) => out.push(InlineNode::Math(prettify_latex_math(m))),
+            Event::InlineMath(m) => out.push(InlineNode::Math(prettify_latex_math(&m))),
+            Event::DisplayMath(m) => out.push(InlineNode::Math(prettify_latex_math(&m))),
             Event::FootnoteReference(label) => out.push(InlineNode::FootnoteRef(label.to_string())),
             Event::SoftBreak => out.push(InlineNode::SoftBreak),
             Event::HardBreak => out.push(InlineNode::HardBreak),
@@ -877,7 +809,7 @@ impl<'a> EventCursor<'a> {
                 dest_url,
                 ..
             }) => {
-                let dest = dest_url.to_string();
+                let dest = dest_url.as_ref();
                 let is_wiki = matches!(
                     link_type,
                     pulldown_cmark::LinkType::WikiLink { .. }
@@ -917,12 +849,12 @@ impl<'a> EventCursor<'a> {
                                 children: ch,
                             });
                         } else {
-                            out.push(make_wikilink_node(&dest));
+                            out.push(make_wikilink_node(dest));
                         }
                     }
                 } else {
                     out.push(InlineNode::Link {
-                        target: classify_link_target(&dest),
+                        target: classify_link_target(dest),
                         children: ch,
                     });
                 }
@@ -1037,7 +969,7 @@ fn extract_html_video(html: &str) -> Option<Block> {
         let mut first_src: Option<String> = None;
         for m in source_re.find_iter(html) {
             if let Some(candidate) = extract_html_attr(m.as_str(), "src") {
-                if crate::video::is_native_video_src(&candidate) {
+                if crate::video_kind::is_native_video_src(&candidate) {
                     src = Some(candidate);
                     break;
                 }
@@ -1079,7 +1011,7 @@ fn extract_html_video_iframe(html: &str) -> Option<Block> {
     let iframe_re = IFRAME_RE.get_or_init(|| Regex::new(r"(?is)<iframe\b[^>]*>").unwrap());
     let tag = iframe_re.find(html)?.as_str();
     let url = extract_html_attr(tag, "src")?.trim().to_string();
-    let platform = crate::video::detect_video_embed_platform(&url)?.to_string();
+    let platform = crate::video_kind::detect_video_embed_platform(&url)?.to_string();
     let title = extract_html_attr(tag, "title").filter(|s| !s.trim().is_empty());
     Some(Block::VideoEmbed {
         url,
@@ -1201,6 +1133,25 @@ Footnote reference[^1].
         assert!(has_callout, "expected obsidian callout");
         assert!(has_table, "expected gfm table");
         assert!(has_embed, "expected obsidian embed");
+    }
+
+    #[test]
+    fn details_preserves_headings_and_following_blocks() {
+        let doc = parse_markdown(
+            "<details><summary>More</summary>\n\n## Inside\n\nBody\n\n</details>\n\n# After",
+        );
+        let [
+            Block::Details { body_blocks, .. },
+            Block::Heading { slug, .. },
+        ] = doc.blocks.as_slice()
+        else {
+            panic!("missing content after details: {:?}", doc.blocks);
+        };
+        assert_eq!(slug, "after");
+        assert!(matches!(
+            body_blocks.as_slice(),
+            [Block::Heading { .. }, Block::Paragraph(_)]
+        ));
     }
 
     #[test]

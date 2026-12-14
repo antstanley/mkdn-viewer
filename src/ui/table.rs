@@ -1,11 +1,16 @@
 use super::{ActiveDocument, ViewerView};
+use crate::table_data::records::{Records, Row};
+use crate::table_data::{Data, query::Order};
 use crate::theme::ThemePalette;
-use csv::StringRecord;
 use gpui::{
     ClipboardItem, Context, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     ScrollHandle, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
-use std::{io::Read, ops::Range, path::Path, time::Instant};
+
+#[cfg(test)]
+use std::io::Read;
+use std::sync::Arc;
+use std::{ops::Range, time::Instant};
 
 const MIN_WIDTH: f32 = 110.;
 const FILTER_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linejoin="round"><path d="M3 4h18l-7 9v6l-4 2v-8z"/></svg>"#;
@@ -42,7 +47,11 @@ fn span(a: usize, b: usize) -> Range<usize> {
 
 pub struct Table {
     headers: Vec<String>,
-    records: Vec<StringRecord>,
+    records: Arc<Records>,
+    order: Order,
+    pending: Option<gpui::Task<()>>,
+    sizing: std::collections::HashMap<usize, gpui::Task<()>>,
+    dirty: bool,
     numeric: Vec<bool>,
     widths: Vec<Option<f32>>,
     resizing: Option<Resize>,
@@ -60,6 +69,20 @@ pub struct Table {
     horizontal: ScrollHandle,
 }
 
+fn fit_width<'a>(
+    records: impl Iterator<Item = Row<'a>>,
+    c: usize,
+    name: &str,
+    measure: impl Fn(&str, bool) -> f32,
+) -> f32 {
+    let header = measure(name, true) + 80.;
+    records
+        .filter_map(|r| r.get(c))
+        .map(|v| measure(v, false) + 18.)
+        .fold(header.max(MIN_WIDTH), f32::max)
+        .ceil()
+}
+
 impl Table {
     fn width(&self, c: usize, default: f32) -> f32 {
         self.widths[c].unwrap_or(default)
@@ -73,41 +96,53 @@ impl Table {
         true
     }
 
-    fn fit_width(&self, c: usize, measure: impl Fn(&str, bool) -> f32) -> f32 {
-        let header = measure(&self.headers[c], true) + 80.;
-        self.records
-            .iter()
-            .filter_map(|r| r.get(c))
-            .map(|v| measure(v, false) + 18.)
-            .fold(header.max(MIN_WIDTH), f32::max)
-            .ceil()
-    }
-
-    fn autosize(&mut self, c: usize, window: &Window) {
+    fn autosize(&mut self, c: usize, cx: &mut Context<ViewerView>) {
         self.resizing = None;
-        self.widths[c] = Some(self.fit_width(c, |value, header| {
-            let text = display_value(value);
-            if text.is_empty() {
-                return 0.;
+        let records = self.records.clone();
+        let header = self.headers[c].clone();
+        let fonts = cx.text_system().clone();
+        let work = cx.background_executor().spawn(async move {
+            let mut width = MIN_WIDTH;
+            // The layout cache holds every shaped string until a frame boundary.
+            // Give each batch its own cache, independent of the window.
+            for start in (0..records.len().max(1)).step_by(512) {
+                let batch = records.iter().skip(start).take(512);
+                let system = gpui::WindowTextSystem::new(fonts.clone());
+                width = width.max(fit_width(batch, c, &header, |value, heading| {
+                    let text = display_value(value);
+                    if text.is_empty() {
+                        return 0.;
+                    }
+                    let mut font = gpui::font(crate::theme::SF_PRO_FONT);
+                    if heading {
+                        font.weight = FontWeight::SEMIBOLD;
+                    }
+                    let run = gpui::TextRun {
+                        len: text.len(),
+                        font,
+                        color: gpui::black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    system.layout_line(text, px(13.), &[run], None).width.into()
+                }));
             }
-            let mut font = gpui::font(crate::theme::SF_PRO_FONT);
-            if header {
-                font.weight = FontWeight::SEMIBOLD;
-            }
-            let run = gpui::TextRun {
-                len: text.len(),
-                font,
-                color: gpui::black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            window
-                .text_system()
-                .layout_line(text, px(13.), &[run], None)
-                .width
-                .into()
-        }));
+            width
+        });
+        self.sizing.insert(
+            c,
+            cx.spawn(async move |view, cx| {
+                let width = work.await;
+                let _ = view.update(cx, |v, cx| {
+                    if let ActiveDocument::Table(t) = &mut v.document {
+                        t.widths[c] = Some(width);
+                        t.sizing.remove(&c);
+                        cx.notify();
+                    }
+                });
+            }),
+        );
     }
 
     fn filter_height(&self) -> f32 {
@@ -139,52 +174,28 @@ impl Table {
         self.resizing = None;
         self.dragging = false;
     }
-
-    pub fn open(path: &Path) -> Result<Self, csv::Error> {
-        let delimiter =
-            if crate::file_input::extension(path).is_some_and(|s| s.eq_ignore_ascii_case("csv")) {
-                b','
-            } else {
-                b'\t'
-            };
-        Self::read(crate::file_input::open(path)?, delimiter)
+}
+impl Table {
+    #[cfg(test)]
+    fn read(input: impl Read, delimiter: u8) -> Result<Self, csv::Error> {
+        Data::read(input, delimiter).map(Self::from_data)
     }
 
-    fn read(input: impl Read, delimiter: u8) -> Result<Self, csv::Error> {
-        let mut reader = csv::ReaderBuilder::new()
-            .has_headers(false)
-            .flexible(true)
-            .delimiter(delimiter)
-            .from_reader(input);
-        let mut records = reader.records();
-        let first = records.next().transpose()?.unwrap_or_default();
-        let records = records.collect::<Result<Vec<_>, _>>()?;
-        let count = records
-            .iter()
-            .map(StringRecord::len)
-            .max()
-            .unwrap_or(0)
-            .max(first.len());
-        let headers = (0..count)
-            .map(|i| {
-                first
-                    .get(i)
-                    .filter(|h| !h.trim().is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("Column {}", i + 1))
-            })
-            .collect();
-        let mut numeric = vec![true; count];
-        for record in &records {
-            for (c, value) in record.iter().enumerate() {
-                if numeric[c] && !value.trim().is_empty() {
-                    numeric[c] = value.trim().parse::<f64>().is_ok_and(f64::is_finite);
-                }
-            }
-        }
-        Ok(Self {
+    pub(super) fn from_data(data: Data) -> Self {
+        let Data {
             headers,
             numeric,
+            order,
+            records,
+        } = data;
+        let count = headers.len();
+        Self {
+            headers,
+            numeric,
+            order,
+            pending: None,
+            sizing: Default::default(),
+            dirty: false,
             widths: vec![None; count],
             resizing: None,
             show_filters: false,
@@ -199,7 +210,7 @@ impl Table {
             dragging: false,
             vertical: Default::default(),
             horizontal: Default::default(),
-        })
+        }
     }
 
     pub fn restore_view(&mut self, old: &Self) {
@@ -220,42 +231,56 @@ impl Table {
         self.selection = None;
         self.dragging = false;
         self.vertical = Default::default();
-        let filters: Vec<_> = self
-            .filters
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.is_empty())
-            .map(|(c, s)| (c, s.to_lowercase()))
-            .collect();
-        self.rows = (0..self.records.len())
-            .filter(|&i| {
-                filters.iter().all(|(c, s)| {
-                    self.records[i]
-                        .get(*c)
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(s)
-                })
-            })
-            .collect();
-        if let Some((c, descending)) = self.sort {
-            let value = |i: usize| self.records[i].get(c).unwrap_or("").trim();
-            if self.numeric[c] {
-                self.rows.sort_by(|&i, &j| {
-                    let a = value(i).parse::<f64>().ok();
-                    let b = value(j).parse::<f64>().ok();
-                    let order = a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal);
-                    if descending { order.reverse() } else { order }
-                });
-            } else {
-                let key = |i: &usize| value(*i).to_lowercase();
-                if descending {
-                    self.rows.sort_by_cached_key(|i| std::cmp::Reverse(key(i)));
-                } else {
-                    self.rows.sort_by_cached_key(key);
-                }
-            }
+        self.pending = None;
+        self.dirty = self.records.len() > 2048;
+        if !self.dirty {
+            self.order = self
+                .order
+                .sorted(&self.records, self.sort, self.numeric_sort());
+            self.rows = self.order.filtered(&self.records, &self.filters);
         }
+    }
+
+    fn numeric_sort(&self) -> bool {
+        self.sort.is_some_and(|(c, _)| self.numeric[c])
+    }
+
+    pub(super) fn update_query(&mut self, cx: &mut Context<ViewerView>) {
+        if !std::mem::take(&mut self.dirty) {
+            return;
+        }
+        let records = self.records.clone();
+        let order = self.order.clone();
+        let sort = self.sort;
+        let filters = self.filters.clone();
+        let numeric = self.numeric_sort();
+        let debounce = self.editing.is_some();
+        // Replacing this task cancels the timer or drops the previous result.
+        self.pending = Some(cx.spawn(async move |view, cx| {
+            if debounce {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(90))
+                    .await;
+            }
+            let (sorted, rows) = cx
+                .background_executor()
+                .spawn(async move {
+                    let sorted = order.sorted(&records, sort, numeric);
+                    let rows = sorted.filtered(&records, &filters);
+                    (sorted, rows)
+                })
+                .await;
+            let _ = view.update(cx, |v, cx| {
+                if let ActiveDocument::Table(t) = &mut v.document {
+                    t.order = sorted;
+                    t.rows = rows;
+                    t.selection = None;
+                    t.dragging = false;
+                    t.pending = None;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn cycle_sort(&mut self, c: usize) {
@@ -323,7 +348,7 @@ impl Table {
                 .write_record(
                     columns
                         .iter()
-                        .map(|&c| self.records[i].get(c).unwrap_or("")),
+                        .map(|&c| self.records.row(i).get(c).unwrap_or("")),
                 )
                 .ok()?;
         }
@@ -444,12 +469,12 @@ fn selectable(
         })
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |view, e: &MouseDownEvent, window, cx| {
+            cx.listener(move |view, e: &MouseDownEvent, _, cx| {
                 if let ActiveDocument::Table(t) = &mut view.document {
                     if e.click_count == 2
                         && let Target::Column(x) = target
                     {
-                        t.autosize(t.cols[x], window);
+                        t.autosize(t.cols[x], cx);
                         cx.notify();
                         return;
                     }
@@ -552,11 +577,12 @@ impl Table {
                             .hover(|el| el.bg(pal.surface_active))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |v, e: &MouseDownEvent, window, cx| {
+                                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                                     if let ActiveDocument::Table(t) = &mut v.document {
                                         if e.click_count == 2 {
-                                            t.autosize(c, window);
+                                            t.autosize(c, cx);
                                         } else {
+                                            t.sizing.remove(&c);
                                             t.resizing = Some(Resize {
                                                 column: c,
                                                 origin: e.position.x.into(),
@@ -625,7 +651,15 @@ impl Table {
             })
     }
 
-    fn row(&self, y: usize, width: f32, pal: &ThemePalette, cx: &Context<ViewerView>) -> gpui::Div {
+    fn row(
+        &self,
+        y: usize,
+        width: f32,
+        visible: Range<usize>,
+        before: f32,
+        pal: &ThemePalette,
+        cx: &Context<ViewerView>,
+    ) -> gpui::Div {
         let i = self.rows[y];
         let selected = self.selection.as_ref().filter(|s| s.rows.contains(&y));
         div()
@@ -643,8 +677,10 @@ impl Table {
                     .text_xs()
                     .child((i + 1).to_string()),
             )
-            .children(self.cols.iter().enumerate().map(|(x, &c)| {
-                let value = self.records[i].get(c).unwrap_or("");
+            .child(div().flex_none().w(px(before)))
+            .children(visible.map(|x| {
+                let c = self.cols[x];
+                let value = self.records.row(i).get(c).unwrap_or("");
                 selectable(
                     Target::Cell(y, x),
                     selected.is_some_and(|s| s.cols.contains(&x)),
@@ -664,7 +700,18 @@ impl Table {
         cx: &Context<ViewerView>,
     ) -> gpui::AnyElement {
         let width = ((pane - GUTTER) / self.cols.len().max(1) as f32).max(164.);
-        let total = GUTTER + self.cols.iter().map(|&c| self.width(c, width)).sum::<f32>();
+        let mut offsets = Vec::with_capacity(self.cols.len() + 1);
+        offsets.push(0.);
+        for &c in &self.cols {
+            offsets.push(offsets.last().unwrap() + self.width(c, width));
+        }
+        let total = GUTTER + offsets[self.cols.len()];
+        let left = (-f32::from(self.horizontal.offset().x)).min((total - pane).max(0.));
+        let visible = offsets
+            .partition_point(|&p| p < left - GUTTER)
+            .saturating_sub(2)
+            ..(offsets.partition_point(|&p| p < left + pane) + 1).min(self.cols.len());
+        let before = offsets[visible.start];
         let colors = pal.clone();
         let hidden = self.headers.len() - self.cols.len();
         let preview = self.selection.as_ref().and_then(|sel| {
@@ -672,7 +719,7 @@ impl Table {
                 && sel.rows.len() == 1
                 && sel.cols.len() == 1
             {
-                self.records[self.rows[y]].get(self.cols[x])
+                self.records.row(self.rows[y]).get(self.cols[x])
             } else {
                 None
             }
@@ -715,6 +762,9 @@ impl Table {
                             })),
                     )
                     .child(summary)
+                    .when(self.pending.is_some() || !self.sizing.is_empty(), |el| {
+                        el.child("Updating…")
+                    })
                     .when(hidden > 0, |el| {
                         el.child(
                             button("restore", format!("Show {hidden} hidden"), pal).on_click(
@@ -806,9 +856,9 @@ impl Table {
                                                 }),
                                             )),
                                     )
+                                    .child(div().flex_none().w(px(before)))
                                     .children(
-                                        (0..self.cols.len())
-                                            .map(|x| self.header(x, width, pal, cx)),
+                                        visible.clone().map(|x| self.header(x, width, pal, cx)),
                                     ),
                             )
                             .when(self.rows.is_empty(), |el| {
@@ -828,7 +878,18 @@ impl Table {
                                         let ActiveDocument::Table(t) = &v.document else {
                                             return Vec::new();
                                         };
-                                        range.map(|y| t.row(y, width, &colors, cx)).collect()
+                                        range
+                                            .map(|y| {
+                                                t.row(
+                                                    y,
+                                                    width,
+                                                    visible.clone(),
+                                                    before,
+                                                    &colors,
+                                                    cx,
+                                                )
+                                            })
+                                            .collect()
                                     }),
                                 )
                                 .track_scroll(&self.vertical)
@@ -879,9 +940,17 @@ mod tests {
         let mut t = sample();
         t.filters[0] = "Paris".to_string();
         t.refresh();
-        assert_eq!(t.fit_width(0, |v, _| v.len() as f32 * 20.), 198.);
         assert_eq!(
-            t.fit_width(1, |_, header| if header { 60. } else { 10. }),
+            fit_width(t.records.iter(), 0, &t.headers[0], |v, _| v.len() as f32
+                * 20.),
+            198.
+        );
+        assert_eq!(
+            fit_width(t.records.iter(), 1, &t.headers[1], |_, header| if header {
+                60.
+            } else {
+                10.
+            }),
             140.
         );
     }
@@ -971,7 +1040,9 @@ mod tests {
         ] {
             let file = crate::file_input::gzip_fixture(suffix, &[body.as_bytes()]);
             assert_eq!(classify_path(file.path()), FileKind::Table);
-            let mut t = Table::open(file.path()).unwrap();
+            let mut t = Table::from_data(
+                Data::open(file.path(), crate::file_input::open(file.path()).unwrap()).unwrap(),
+            );
             t.select(Target::All, false);
             assert_eq!(t.copied_text().unwrap(), "Name\tValue\nAlice\tx,y");
         }

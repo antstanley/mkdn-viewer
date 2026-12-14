@@ -14,16 +14,6 @@ pub enum FileKind {
 }
 
 #[derive(Debug, Clone)]
-pub struct TreeNode {
-    pub path: PathBuf,
-    pub name: String,
-    pub kind: FileKind,
-    pub depth: usize,
-    pub is_expanded: bool,
-    pub children: Vec<TreeNode>,
-}
-
-#[derive(Debug, Clone)]
 pub struct FlatTreeRow {
     pub path: PathBuf,
     pub name: String,
@@ -37,7 +27,7 @@ pub struct FileTree {
     pub root: PathBuf,
     pub expanded: HashSet<PathBuf>,
     pub show_hidden: bool,
-    pub nodes: Vec<TreeNode>,
+    pub rows: Vec<FlatTreeRow>,
 }
 
 const IGNORED_DIRS: &[&str] = &[
@@ -57,6 +47,10 @@ pub fn classify_path(path: &Path) -> FileKind {
     if path.is_dir() {
         return FileKind::Directory;
     }
+    classify_file(path)
+}
+
+fn classify_file(path: &Path) -> FileKind {
     match crate::file_input::extension(path)
         .map(|s| s.to_ascii_lowercase())
         .as_deref()
@@ -95,7 +89,7 @@ impl FileTree {
             root,
             expanded,
             show_hidden: false,
-            nodes: Vec::new(),
+            rows: Vec::new(),
         };
         tree.refresh();
         tree
@@ -150,13 +144,14 @@ impl FileTree {
     }
 
     pub fn refresh(&mut self) {
-        self.nodes = read_dir_children(&self.root, 0, &self.expanded, self.show_hidden);
-    }
-
-    pub fn flatten(&self) -> Vec<FlatTreeRow> {
-        let mut out = Vec::new();
-        flatten_nodes(&self.nodes, &mut out);
-        out
+        self.rows.clear();
+        read_dir_children(
+            &self.root,
+            0,
+            &self.expanded,
+            self.show_hidden,
+            &mut self.rows,
+        );
     }
 
     /// Finds the first markdown file in the root directory (preferring README.md / index.md).
@@ -169,13 +164,13 @@ impl FileTree {
             }
         }
         // First markdown file at top level
-        for node in &self.nodes {
+        for node in self.rows.iter().filter(|row| row.depth == 0) {
             if node.kind == FileKind::Markdown {
                 return Some(node.path.clone());
             }
         }
         // First SVG at top level
-        for node in &self.nodes {
+        for node in self.rows.iter().filter(|row| row.depth == 0) {
             if node.kind == FileKind::Svg {
                 return Some(node.path.clone());
             }
@@ -313,41 +308,37 @@ fn read_dir_children(
     depth: usize,
     expanded: &HashSet<PathBuf>,
     show_hidden: bool,
-) -> Vec<TreeNode> {
+    rows: &mut Vec<FlatTreeRow>,
+) {
     if depth > 12 {
-        return Vec::new();
+        return;
     }
     let Ok(read_dir) = fs::read_dir(dir) else {
-        return Vec::new();
+        return;
     };
-
     let mut nodes = Vec::new();
     for entry in read_dir.flatten() {
         let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        let kind = classify_path(&path);
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = match entry.file_type() {
+            Ok(t) if t.is_file() => classify_file(&path),
+            Ok(t) if t.is_dir() => FileKind::Directory,
+            _ => classify_path(&path),
+        };
         if !show_hidden && hidden_by_default(&name, kind) {
             continue;
         }
         let is_expanded = kind == FileKind::Directory && expanded.contains(&path);
-        let children = if is_expanded {
-            read_dir_children(&path, depth + 1, expanded, show_hidden)
-        } else {
-            Vec::new()
-        };
-        nodes.push(TreeNode {
+        nodes.push(FlatTreeRow {
             path,
             name,
             kind,
             depth,
             is_expanded,
-            children,
         });
     }
-
-    // Directories first, then markdown/svg, then other files; alphabetical within groups
-    nodes.sort_by(|a, b| {
-        let rank = |k: FileKind| match k {
+    nodes.sort_by_cached_key(|row| {
+        let rank = match row.kind {
             FileKind::Directory => 0,
             FileKind::Markdown => 1,
             FileKind::Svg => 2,
@@ -355,25 +346,14 @@ fn read_dir_children(
             FileKind::Image => 4,
             FileKind::Table | FileKind::Other => 5,
         };
-        rank(a.kind)
-            .cmp(&rank(b.kind))
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        (rank, row.name.to_ascii_lowercase())
     });
 
-    nodes
-}
-
-fn flatten_nodes(nodes: &[TreeNode], out: &mut Vec<FlatTreeRow>) {
     for node in nodes {
-        out.push(FlatTreeRow {
-            path: node.path.clone(),
-            name: node.name.clone(),
-            kind: node.kind,
-            depth: node.depth,
-            is_expanded: node.is_expanded,
-        });
-        if node.is_expanded {
-            flatten_nodes(&node.children, out);
+        let children = node.is_expanded.then(|| node.path.clone());
+        rows.push(node);
+        if let Some(path) = children {
+            read_dir_children(&path, depth + 1, expanded, show_hidden, rows);
         }
     }
 }
@@ -381,6 +361,28 @@ fn flatten_nodes(nodes: &[TreeNode], out: &mut Vec<FlatTreeRow>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanded_rows_keep_tree_order_and_root_priority() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("child.md"), "").unwrap();
+        let root_file = dir.path().join("top.md");
+        fs::write(&root_file, "").unwrap();
+        let mut tree = FileTree::new(dir.path().into(), None);
+        tree.toggle_dir(&sub);
+        assert_eq!(
+            tree.rows
+                .iter()
+                .map(|r| (r.name.as_str(), r.depth))
+                .collect::<Vec<_>>(),
+            [("sub", 0), ("child.md", 1), ("top.md", 0)]
+        );
+        assert_eq!(tree.find_initial_file(), Some(root_file));
+        tree.toggle_dir(&sub);
+        assert_eq!(tree.rows.len(), 2);
+    }
 
     #[test]
     fn sidebar_shows_dot_directories_but_keeps_other_filters() {

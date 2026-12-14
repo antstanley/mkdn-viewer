@@ -1,6 +1,9 @@
 /// Strips Obsidian `%% ... %%` comments (inline and multi-line) while leaving fenced code blocks
 /// and inline code spans untouched.
-pub fn strip_obsidian_comments(input: &str) -> String {
+pub fn strip_obsidian_comments(input: &str) -> std::borrow::Cow<'_, str> {
+    if !input.contains("%%") {
+        return std::borrow::Cow::Borrowed(input);
+    }
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
     let len = bytes.len();
@@ -104,7 +107,7 @@ pub fn strip_obsidian_comments(input: &str) -> String {
         i += ch.len_utf8();
     }
 
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 /// Converts common LaTeX math commands into clean Unicode mathematical symbols for native GPUI display.

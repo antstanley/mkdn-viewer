@@ -11,6 +11,8 @@ mod svg_render;
 mod theme;
 mod ui;
 mod video;
+mod video_kind;
+mod table_data;
 mod watcher;
 
 use gpui::{
