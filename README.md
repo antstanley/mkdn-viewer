@@ -20,6 +20,7 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
   - The viewer watches the compressed original. Images and videos use temporary files while open. The decompressed size limit is 512 MiB.
 - **CSV and TSV tables**
   - The first record supplies column names. Click **↕** to cycle through ascending, descending and original order. Numeric columns sort by value.
+  - When columns extend beyond the window, swipe horizontally or drag the bottom scrollbar. Click the scrollbar track to jump to a column.
   - Drag the right edge of a column header to resize it. Double-click the header or its edge to fit the header and all values, including filtered-out rows.
   - Click the funnel to reveal or collapse the filter row. Collapsing keeps filters active. Click a filter field and type or paste a substring. Filters ignore case and combine across columns. Press Return to finish, or click **×** to clear a filter.
   - The crossed-out eye hides a column and clears its filter and sort. **Show hidden** restores all columns.

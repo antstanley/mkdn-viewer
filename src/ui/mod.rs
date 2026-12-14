@@ -977,7 +977,7 @@ impl Render for ViewerView {
             .on_key_down(cx.listener(Self::table_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if let ActiveDocument::Table(t) = &mut this.document
-                    && event.dragging() && t.resize_to(event.position.x.into())
+                    && event.dragging() && t.drag_to(event.position.x.into())
                 {
                     cx.notify();
                 }
@@ -987,8 +987,10 @@ impl Render for ViewerView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if let ActiveDocument::Table(t) = &mut this.document {
-                        t.end_drag();
+                    if let ActiveDocument::Table(t) = &mut this.document
+                        && t.end_drag()
+                    {
+                        cx.notify();
                     }
                     this.diagram_mouse_up(cx);
                     this.video_scrub_mouse_up(cx);

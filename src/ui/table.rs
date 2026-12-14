@@ -22,6 +22,41 @@ struct Resize {
     width: f32,
 }
 
+#[derive(Clone, Copy)]
+struct Scrollbar {
+    thumb: f32,
+    travel: f32,
+    overflow: f32,
+}
+
+impl Scrollbar {
+    fn new(pane: f32, total: f32) -> Option<Self> {
+        // Ignore rounding error when equal-width columns exactly fill the pane.
+        if total - pane < 0.5 || pane <= 0. {
+            return None;
+        }
+        let thumb = (pane * pane / total).max(36.).min(pane - 0.5);
+        Some(Self {
+            thumb,
+            travel: pane - thumb,
+            overflow: total - pane,
+        })
+    }
+
+    fn position(self, left: f32) -> f32 {
+        (left / self.overflow).clamp(0., 1.) * self.travel
+    }
+
+    fn offset(self, position: f32) -> f32 {
+        (position / self.travel).clamp(0., 1.) * self.overflow
+    }
+}
+
+struct ScrollDrag {
+    bar: Scrollbar,
+    origin: f32,
+}
+
 fn display_value(value: &str) -> String {
     value.replace(['\n', '\r', '\t'], " ")
 }
@@ -55,6 +90,7 @@ pub struct Table {
     numeric: Vec<bool>,
     widths: Vec<Option<f32>>,
     resizing: Option<Resize>,
+    scrolling: Option<ScrollDrag>,
     show_filters: bool,
     filter_transition: Option<(Instant, f32)>,
     // Selection coordinates index these two projections, never the source records.
@@ -88,7 +124,12 @@ impl Table {
         self.widths[c].unwrap_or(default)
     }
 
-    pub fn resize_to(&mut self, x: f32) -> bool {
+    pub fn drag_to(&mut self, x: f32) -> bool {
+        if let Some(drag) = &self.scrolling {
+            let left = drag.bar.offset(x - drag.origin);
+            self.horizontal.set_offset(gpui::point(px(-left), px(0.)));
+            return true;
+        }
         let Some(drag) = &self.resizing else {
             return false;
         };
@@ -170,9 +211,10 @@ impl Table {
         self.editing = None;
     }
 
-    pub fn end_drag(&mut self) {
+    pub fn end_drag(&mut self) -> bool {
         self.resizing = None;
         self.dragging = false;
+        self.scrolling.take().is_some()
     }
 }
 impl Table {
@@ -198,6 +240,7 @@ impl Table {
             dirty: false,
             widths: vec![None; count],
             resizing: None,
+            scrolling: None,
             show_filters: false,
             filter_transition: None,
             rows: (0..records.len()).collect(),
@@ -693,6 +736,63 @@ impl Table {
             }))
     }
 
+    fn scrollbar(
+        &self,
+        bar: Scrollbar,
+        left: f32,
+        pal: &ThemePalette,
+        cx: &Context<ViewerView>,
+    ) -> gpui::Div {
+        let position = bar.position(left);
+        div()
+            .flex_none()
+            .relative()
+            .w_full()
+            .h(px(16.))
+            .bg(pal.surface_table_header)
+            .border_t_1()
+            .border_color(pal.border)
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                    if let ActiveDocument::Table(t) = &mut v.document {
+                        let x = f32::from(e.position.x);
+                        let track = f32::from(t.horizontal.bounds().origin.x);
+                        let grab = x - track - position;
+                        // Preserve the grab point on the thumb. A track click jumps
+                        // to the pointer and can continue as a drag.
+                        let grab = if (0.0..=bar.thumb).contains(&grab) {
+                            grab
+                        } else {
+                            bar.thumb / 2.
+                        };
+                        t.scrolling = Some(ScrollDrag {
+                            bar,
+                            origin: track + grab,
+                        });
+                        t.drag_to(x);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .left(px(position))
+                    .w(px(bar.thumb))
+                    .h(px(9.))
+                    .rounded(px(5.))
+                    .bg(if self.scrolling.is_some() {
+                        pal.text_secondary
+                    } else {
+                        pal.border_strong
+                    })
+                    .hover(|el| el.bg(pal.text_muted)),
+            )
+    }
+
     pub fn render(
         &self,
         pal: &ThemePalette,
@@ -706,7 +806,7 @@ impl Table {
             offsets.push(offsets.last().unwrap() + self.width(c, width));
         }
         let total = GUTTER + offsets[self.cols.len()];
-        let left = (-f32::from(self.horizontal.offset().x)).min((total - pane).max(0.));
+        let left = (-f32::from(self.horizontal.offset().x)).clamp(0., (total - pane).max(0.));
         let visible = offsets
             .partition_point(|&p| p < left - GUTTER)
             .saturating_sub(2)
@@ -824,11 +924,13 @@ impl Table {
                     .min_h(px(0.))
                     .w_full()
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .track_scroll(&self.horizontal)
                     .child(
                         div()
                             .flex()
                             .flex_col()
+                            .flex_none()
                             .w(px(total))
                             .h_full()
                             .child(
@@ -892,6 +994,10 @@ impl Table {
                                             .collect()
                                     }),
                                 )
+                                .map(|mut list| {
+                                    list.style().restrict_scroll_to_axis = Some(true);
+                                    list
+                                })
                                 .track_scroll(&self.vertical)
                                 .flex_1()
                                 .min_h(px(0.))
@@ -899,6 +1005,9 @@ impl Table {
                             ),
                     ),
             )
+            .when_some(Scrollbar::new(pane, total), |el, bar| {
+                el.child(self.scrollbar(bar, left, pal, cx))
+            })
             .into_any_element()
     }
 }
@@ -916,6 +1025,40 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_bar_only_appears_for_overflow_and_reaches_both_edges() {
+        assert!(Scrollbar::new(800., 500.).is_none());
+        assert!(Scrollbar::new(800., 800.).is_none());
+        for total in [801., 1600., 100_000.] {
+            let bar = Scrollbar::new(800., total).unwrap();
+            assert!(bar.thumb >= 36.);
+            assert_eq!(bar.position(total), 800. - bar.thumb);
+            assert_eq!(bar.offset(-50.), 0.);
+            assert_eq!(bar.offset(800.), total - 800.);
+            assert_eq!(
+                bar.offset(bar.position(bar.overflow / 2.)),
+                bar.overflow / 2.
+            );
+        }
+    }
+
+    #[test]
+    fn dragging_scrollbar_moves_shared_table_offset_until_mouse_up() {
+        let mut t = sample();
+        t.scrolling = Some(ScrollDrag {
+            bar: Scrollbar::new(400., 800.).unwrap(),
+            origin: 300.,
+        });
+        assert!(t.drag_to(400.));
+        assert_eq!(t.horizontal.offset().x, px(-200.));
+        assert!(t.drag_to(900.));
+        assert_eq!(t.horizontal.offset().x, px(-400.));
+        assert!(t.end_drag());
+        assert!(!t.end_drag());
+        assert!(!t.drag_to(300.));
+        assert_eq!(t.horizontal.offset().x, px(-400.));
+    }
+
+    #[test]
     fn manual_width_survives_hiding_other_columns_and_reload() {
         let mut t = sample();
         t.resizing = Some(Resize {
@@ -923,11 +1066,11 @@ mod tests {
             origin: 350.,
             width: 160.,
         });
-        assert!(t.resize_to(0.));
+        assert!(t.drag_to(0.));
         assert_eq!(t.width(1, 200.), MIN_WIDTH);
-        t.resize_to(450.);
+        t.drag_to(450.);
         t.end_drag();
-        assert!(!t.resize_to(600.));
+        assert!(!t.drag_to(600.));
         t.hide(0);
         let mut updated = sample();
         updated.restore_view(&t);
