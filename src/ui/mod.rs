@@ -6,6 +6,7 @@ mod table;
 mod styled;
 mod loading;
 mod images;
+mod selection;
 pub mod toolbar;
 pub mod video_player;
 
@@ -49,9 +50,15 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        ZoomToFit,
+        CopyText,
+        SelectAllText,
+        ClearSelection,
         QuitApp,
     ]
 );
+
+pub const TOOLBAR_COPY_ID: &str = "toolbar-copy";
 
 /// Thread-safe queue used to deliver macOS `application:openURLs:` file open requests
 /// from the platform callback into the active GPUI window.
@@ -77,6 +84,8 @@ pub enum ActiveDocument {
     },
     Image {
         path: MediaPath,
+        /// Natural pixel size, when the header could be read.
+        size: Option<(f32, f32)>,
     },
     Video {
         path: MediaPath,
@@ -118,6 +127,10 @@ pub struct ViewerView {
     pub copied_block: Option<(String, Instant)>,
     /// Optional transient status message (e.g. broken wikilink or reload feedback).
     pub status_toast: Option<(String, Instant)>,
+    /// Text selection in Markdown previews, source views and Markdown tables.
+    pub selection: selection::TextSelection,
+    /// Identifies what the selection's rows refer to; a change clears the selection.
+    selection_surface: (u64, bool, bool),
 
     pub sidebar_scroll: gpui::UniformListScrollHandle,
     pub content_scroll: ScrollHandle,
@@ -184,6 +197,8 @@ impl ViewerView {
             active_video_scrub: None,
             copied_block: None,
             status_toast: None,
+            selection: Default::default(),
+            selection_surface: (0, false, false),
             sidebar_scroll: Default::default(),
             content_scroll: ScrollHandle::new(),
             markdown_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(320.)),
@@ -655,7 +670,11 @@ impl ViewerView {
         let state = self.diagram_states.entry(diagram_id.to_string()).or_default();
         let eff = resolve_effective_viewport(Some(state), dw, dh, fallback_vw);
         let (_, base_vh, _) = compute_initial_layout(dw, dh, eff.viewport_w, state.expanded);
-        let vh = if state.expanded { eff.viewport_h } else { base_vh };
+        let vh = if state.expanded || state.fill {
+            eff.viewport_h
+        } else {
+            base_vh
+        };
         let fit_z = compute_fit_zoom(dw, dh, eff.viewport_w, vh);
         state.zoom = Some(fit_z);
         state.pan = Point {
@@ -664,6 +683,65 @@ impl ViewerView {
         };
         state.user_controlled = true;
         cx.notify();
+    }
+
+    /// Zooms to `zoom` around the viewport center.
+    pub fn diagram_set_zoom(
+        &mut self,
+        diagram_id: &str,
+        zoom: f32,
+        dw: f32,
+        dh: f32,
+        fallback_vw: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.diagram_states.entry(diagram_id.to_string()).or_default();
+        let eff = resolve_effective_viewport(Some(state), dw, dh, fallback_vw);
+        self.diagram_zoom_by(diagram_id, zoom / eff.zoom, None, None, dw, dh, fallback_vw, cx);
+    }
+
+    /// Steps to the next preset zoom level in or out.
+    pub fn diagram_step_zoom(
+        &mut self,
+        diagram_id: &str,
+        zoom_in: bool,
+        dw: f32,
+        dh: f32,
+        fallback_vw: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.diagram_states.entry(diagram_id.to_string()).or_default();
+        let eff = resolve_effective_viewport(Some(state), dw, dh, fallback_vw);
+        let target = diagram::next_preset(eff.zoom, zoom_in);
+        self.diagram_set_zoom(diagram_id, target, dw, dh, fallback_vw, cx);
+    }
+
+    /// Pans by a scroll delta.
+    pub fn diagram_pan_by(
+        &mut self,
+        diagram_id: &str,
+        delta: Point<f32>,
+        dw: f32,
+        dh: f32,
+        fallback_vw: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.diagram_states.entry(diagram_id.to_string()).or_default();
+        let eff = resolve_effective_viewport(Some(state), dw, dh, fallback_vw);
+        let pan = clamp_pan(
+            point(eff.pan.x + delta.x, eff.pan.y + delta.y),
+            dw,
+            dh,
+            eff.zoom,
+            eff.viewport_w,
+            eff.viewport_h,
+        );
+        if pan != eff.pan || state.zoom.is_none() {
+            state.zoom = Some(eff.zoom);
+            state.pan = pan;
+            state.user_controlled = true;
+            cx.notify();
+        }
     }
 
     pub fn diagram_toggle_expand(&mut self, diagram_id: &str, cx: &mut Context<Self>) {
@@ -926,18 +1004,237 @@ impl ViewerView {
         cx.notify();
     }
 
-    fn on_zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+    /// The zoomable standalone graphic (SVG or image) and its natural size, if one is shown.
+    fn standalone_graphic(&self) -> Option<(&'static str, f32, f32)> {
+        match &self.document {
+            ActiveDocument::Svg {
+                show_source: false,
+                rendered_light,
+                rendered_dark,
+                ..
+            } => {
+                let rendered = match self.theme_mode {
+                    ThemeMode::Light => rendered_light,
+                    ThemeMode::Dark => rendered_dark,
+                };
+                let svg = rendered.as_ref()?.as_ref().ok()?;
+                Some((diagram::STANDALONE_SVG, svg.logical_width, svg.logical_height))
+            }
+            ActiveDocument::Image {
+                size: Some((w, h)), ..
+            } => Some((diagram::STANDALONE_IMAGE, *w, *h)),
+            _ => None,
+        }
+    }
+
+    fn on_zoom_in(&mut self, _: &ZoomIn, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, dw, dh)) = self.standalone_graphic() {
+            let vw = self.pane_width(window);
+            return self.diagram_step_zoom(id, true, dw, dh, vw, cx);
+        }
         self.font_size = (self.font_size + 1.5).min(28.0);
         cx.notify();
     }
 
-    fn on_zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_zoom_out(&mut self, _: &ZoomOut, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, dw, dh)) = self.standalone_graphic() {
+            let vw = self.pane_width(window);
+            return self.diagram_step_zoom(id, false, dw, dh, vw, cx);
+        }
         self.font_size = (self.font_size - 1.5).max(11.0);
         cx.notify();
     }
 
-    fn on_zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_zoom_reset(&mut self, _: &ZoomReset, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, dw, dh)) = self.standalone_graphic() {
+            let vw = self.pane_width(window);
+            return self.diagram_reset_100(id, dw, dh, vw, cx);
+        }
         self.font_size = 17.0;
+        cx.notify();
+    }
+
+    fn on_zoom_to_fit(&mut self, _: &ZoomToFit, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, dw, dh)) = self.standalone_graphic() {
+            let vw = self.pane_width(window);
+            self.diagram_fit(id, dw, dh, vw, cx);
+        }
+    }
+
+    fn pane_width(&self, window: &Window) -> f32 {
+        (f32::from(window.viewport_size().width)
+            - if self.sidebar_open { sidebar::WIDTH } else { 0.0 })
+        .max(320.0)
+    }
+
+    // Text selection and copying
+
+    pub fn selection_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let Some(pos) = self.selection.hit(event.position, true) else {
+            if self.selection.anchor.is_some() {
+                self.selection.clear();
+                cx.notify();
+            }
+            return;
+        };
+        if event.modifiers.shift && self.selection.anchor.is_some() {
+            self.selection.head = Some(pos);
+        } else {
+            let (anchor, head) = match event.click_count {
+                2 => self.selection.word_at(pos),
+                n if n >= 3 => self.selection.segment_at(pos),
+                _ => None,
+            }
+            .unwrap_or((pos, pos));
+            self.selection.anchor = Some(anchor);
+            self.selection.head = Some(head);
+        }
+        self.selection.dragging = event.click_count < 2;
+        cx.notify();
+    }
+
+    fn selection_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.selection.dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.selection.dragging = false;
+            return;
+        }
+        // Scroll the Markdown preview when dragging past its top or bottom edge.
+        let pane = self.selection.viewport.get();
+        if matches!(self.document, ActiveDocument::Markdown { .. })
+            && !self.show_raw
+            && f32::from(pane.size.height) > 0.0
+        {
+            let y = event.position.y;
+            if y < pane.top() {
+                self.markdown_list.scroll_by(y - pane.top());
+            } else if y > pane.bottom() {
+                self.markdown_list.scroll_by(y - pane.bottom());
+            }
+        }
+        if let Some(pos) = self.selection.hit(event.position, false)
+            && self.selection.head != Some(pos)
+        {
+            self.selection.head = Some(pos);
+            cx.notify();
+        }
+    }
+
+    /// Text of the current selection in reading order.
+    fn selected_text(&self) -> Option<String> {
+        let source = |raw: &str| {
+            let lines: Vec<&str> = raw.lines().collect();
+            self.selection
+                .text(lines.len(), selection::Sep::Line, |row| {
+                    lines.get(row).map(|l| l.to_string())
+                })
+        };
+        match &self.document {
+            ActiveDocument::Markdown { raw, .. } if self.show_raw => source(raw),
+            ActiveDocument::Markdown { parsed, rows, .. } => {
+                let offset = usize::from(parsed.frontmatter.is_some());
+                let count = rows.len() + offset + 1;
+                self.selection.text(count, selection::Sep::Block, |row| {
+                    let row = row.checked_sub(offset)?;
+                    match rows.get(row) {
+                        Some(&(idx, first)) => Some(selection::block_text(
+                            &parsed.blocks[idx],
+                            Some(first..first + blocks::LIST_CHUNK),
+                        )),
+                        None => Some(
+                            parsed
+                                .footnotes
+                                .iter()
+                                .flat_map(|f| &f.blocks)
+                                .map(|b| selection::block_text(b, None))
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        ),
+                    }
+                })
+            }
+            ActiveDocument::PlainText { raw, .. } => source(raw),
+            ActiveDocument::Svg {
+                raw,
+                show_source: true,
+                ..
+            } => source(raw),
+            _ => None,
+        }
+    }
+
+    /// The whole document's text, copied by the toolbar button when nothing is selected.
+    fn document_text(&self) -> Option<String> {
+        match &self.document {
+            ActiveDocument::Markdown { raw, .. } | ActiveDocument::Svg { raw, .. } => {
+                Some(raw.clone())
+            }
+            ActiveDocument::PlainText { raw, .. } => Some(raw.to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn can_copy(&self) -> bool {
+        matches!(
+            self.document,
+            ActiveDocument::Markdown { .. }
+                | ActiveDocument::Svg { .. }
+                | ActiveDocument::PlainText { .. }
+                | ActiveDocument::Table(_)
+        )
+    }
+
+    pub fn has_selection(&self) -> bool {
+        match &self.document {
+            ActiveDocument::Table(t) => t.has_selection(),
+            _ => self.selection.has_selection(),
+        }
+    }
+
+    /// Toolbar Copy: the selection, or the whole document when nothing is selected.
+    pub fn copy_from_toolbar(&mut self, cx: &mut Context<Self>) {
+        let text = match &mut self.document {
+            ActiveDocument::Table(t) => t.selection_or_all_text(),
+            _ => self.selected_text().or_else(|| self.document_text()),
+        };
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.copied_block = Some((TOOLBAR_COPY_ID.to_string(), Instant::now()));
+            cx.notify();
+        }
+    }
+
+    fn on_copy(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.document, ActiveDocument::Table(_)) {
+            return self.copy_table(cx);
+        }
+        if let Some(text) = self.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.set_toast("Selection copied".into(), cx);
+        }
+    }
+
+    fn on_select_all(&mut self, _: &SelectAllText, _: &mut Window, cx: &mut Context<Self>) {
+        match &mut self.document {
+            ActiveDocument::Table(t) => t.select_all(),
+            ActiveDocument::Markdown { .. }
+            | ActiveDocument::PlainText { .. }
+            | ActiveDocument::Svg {
+                show_source: true, ..
+            } => self.selection.select_all(),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn on_clear_selection(&mut self, _: &ClearSelection, _: &mut Window, cx: &mut Context<Self>) {
+        if let ActiveDocument::Table(t) = &mut self.document {
+            t.escape();
+        } else {
+            self.selection.clear();
+        }
         cx.notify();
     }
 
@@ -949,6 +1246,28 @@ impl ViewerView {
 impl Render for ViewerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = palette(self.theme_mode);
+        let surface = (
+            self.generation,
+            self.show_raw,
+            matches!(
+                self.document,
+                ActiveDocument::Svg {
+                    show_source: true,
+                    ..
+                }
+            ),
+        );
+        if self.selection_surface != surface {
+            self.selection_surface = surface;
+            self.selection.reset();
+        }
+        self.selection.begin_frame(pal.text_link.opacity(0.28));
+        for id in [diagram::STANDALONE_SVG, diagram::STANDALONE_IMAGE] {
+            self.diagram_states
+                .entry(id.to_string())
+                .or_insert_with(DiagramViewportState::filling)
+                .fill = true;
+        }
         if let ActiveDocument::Table(t) = &mut self.document {
             t.update_query(cx);
             t.animate_filters(window);
@@ -983,6 +1302,7 @@ impl Render for ViewerView {
                 }
                 this.diagram_mouse_move(event, cx);
                 this.video_scrub_mouse_move(event, cx);
+                this.selection_mouse_move(event, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -994,6 +1314,7 @@ impl Render for ViewerView {
                     }
                     this.diagram_mouse_up(cx);
                     this.video_scrub_mouse_up(cx);
+                    this.selection.dragging = false;
                 }),
             )
             .on_action(cx.listener(Self::on_toggle_sidebar))
@@ -1010,6 +1331,10 @@ impl Render for ViewerView {
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_zoom_reset))
+            .on_action(cx.listener(Self::on_zoom_to_fit))
+            .on_action(cx.listener(Self::on_copy))
+            .on_action(cx.listener(Self::on_select_all))
+            .on_action(cx.listener(Self::on_clear_selection))
             .on_action(cx.listener(Self::on_quit))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 if let Some(first) = paths.paths().first().cloned() {

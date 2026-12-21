@@ -1,6 +1,6 @@
 use crate::markdown::inline::{InlineNode, LinkTarget};
 use gpui::{
-    FontStyle, FontWeight, HighlightStyle, SharedString, StrikethroughStyle, StyledText,
+    FontStyle, FontWeight, HighlightStyle, SharedString, StrikethroughStyle,
     UnderlineStyle, px,
 };
 use std::ops::Range;
@@ -19,19 +19,6 @@ pub struct BuiltStyledText {
     pub highlights: Vec<(Range<usize>, HighlightStyle)>,
     pub font_overrides: Vec<(Range<usize>, SharedString)>,
     pub links: Vec<ClickableRange>,
-}
-
-impl BuiltStyledText {
-    pub fn into_styled_text(self) -> StyledText {
-        let mut st = StyledText::new(self.text);
-        if !self.highlights.is_empty() {
-            st = st.with_highlights(self.highlights);
-        }
-        if !self.font_overrides.is_empty() {
-            st = st.with_font_family_overrides(self.font_overrides);
-        }
-        st
-    }
 }
 
 #[derive(Debug, Clone, Default)]

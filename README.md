@@ -35,8 +35,13 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
 - **Native Pure-Rust Mermaid Diagrams (Interactive Zoom & Pan)**
   - Powered by `merman` (35 diagram families: Flowcharts, Sequence, Class, State, ER, Gantt, Pie, GitGraph, Mindmap, Timeline, Quadrant, XYChart, Sankey, C4, Architecture, etc.) with a crisp high-contrast **Paper & Chalkboard** SF Pro theme and a **Diagram / Source** toggle. Zero browser or Node.js runtime required.
   - **Interactive Zoom & Pan**: Click-and-drag to pan in 2D, pinch on the trackpad or hold `⌘+Scroll` to zoom (`10%–400%`) centered on the cursor, double-click to toggle **100% ↔ Fit**, or use the header `− / 100% / +`, **Fit**, and **Expand** controls. Diagrams stay vector-sharp at any magnification via Retina tile rasterization directly from `usvg::Tree`.
+- **Text Selection & Copy**
+  - Drag across rendered Markdown, code blocks, Markdown tables and source views to select text, even across blocks. Double-click selects a word, triple-click a paragraph, table cell or line, and Shift-click extends the selection. Dragging past the top or bottom edge of a Markdown preview scrolls it.
+  - `⌘C` copies the selection. Markdown table cells are separated by tabs and rows by new lines, so they paste cleanly into spreadsheets. `⌘A` selects the whole document and `Esc` clears the selection.
+  - The toolbar **Copy** button copies the selection, or the whole file when nothing is selected.
 - **Full SVG Vector Rendering**
-  - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation and interactive zoom & pan for standalone `.svg` files. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.
+  - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation and interactive zoom & pan for standalone `.svg` files.
+  - Standalone `.svg` and image files fill the content pane and open fitted to it, never enlarged beyond 100%. Choose a preset zoom (`25%`, `50%`, `100%`, `200%`) or use `−` / `+`, **Fit**, `⌘+` / `⌘−` (step through `10%–400%`), `⌘0` (actual size) and `⌘9` (fit). Scroll or drag to pan. Pinch or `⌘+Scroll` to zoom at the cursor, and double-click to toggle **100% ↔ Fit**. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.
 - **Raw Markdown View Toggle (`⌘E`)**
   - Instantly switch between **Preview** and syntax-highlighted **Raw** Markdown source (with line numbers and one-click **Copy**) from the toolbar or with `⌘E`.
 - **Remote HTTPS Assets**
@@ -90,7 +95,11 @@ You can also associate it via Finder: right-click any `.md` file → **Get Info*
 | `⌘⇧T` | Toggle Paper · HB2 (Light) ↔ Blackboard · Chalk (Dark) |
 | `⌘O` | Open file or folder |
 | `⌘R` | Reload current file and folder tree |
-| `⌘+` / `⌘-` / `⌘0` | Zoom text in / out / reset |
+| `⌘C` | Copy the selected text (or selected CSV/TSV cells) |
+| `⌘A` | Select the whole document (or visible table) |
+| `Esc` | Clear the selection |
+| `⌘+` / `⌘-` / `⌘0` | Zoom text in / out / reset. In the SVG and image viewer: zoom in / out / actual size |
+| `⌘9` | Zoom the SVG or image to fit |
 | `⌘Q` | Quit |
 
 ## Development

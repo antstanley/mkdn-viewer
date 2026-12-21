@@ -28,7 +28,7 @@ use cli::CliArgs;
 use ui::{
     OpenFile, PendingOpenQueue, QuitApp, ReloadFile, SetWidthFull, SetWidthNarrow, SetWidthRegular,
     SetWidthWide, ToggleRawView, ToggleSidebar, ToggleTheme, ViewerView, ZoomIn, ZoomOut,
-    ZoomReset,
+    ZoomReset, ZoomToFit, CopyText, SelectAllText, ClearSelection,
 };
 
 fn decode_macos_url(raw: &str) -> Option<PathBuf> {
@@ -130,6 +130,10 @@ fn register_keybindings_and_menus(cx: &mut App) {
         KeyBinding::new("cmd-+", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", ZoomReset, None),
+        KeyBinding::new("cmd-9", ZoomToFit, None),
+        KeyBinding::new("cmd-c", CopyText, None),
+        KeyBinding::new("cmd-a", SelectAllText, None),
+        KeyBinding::new("escape", ClearSelection, None),
         KeyBinding::new("cmd-q", QuitApp, None),
     ]);
 
@@ -144,6 +148,14 @@ fn register_keybindings_and_menus(cx: &mut App) {
             items: vec![
                 MenuItem::action("Open File or Folder…", OpenFile),
                 MenuItem::action("Reload", ReloadFile),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::action("Copy", CopyText),
+                MenuItem::action("Select All", SelectAllText),
             ],
             disabled: false,
         },
@@ -163,6 +175,7 @@ fn register_keybindings_and_menus(cx: &mut App) {
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),
                 MenuItem::action("Actual Size", ZoomReset),
+                MenuItem::action("Zoom to Fit", ZoomToFit),
             ],
             disabled: false,
         },

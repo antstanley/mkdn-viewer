@@ -372,6 +372,34 @@ impl Table {
         self.selection = Some(Selection { anchor, rows, cols });
     }
 
+    pub(super) fn has_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
+    /// ⌘A: selects the visible table unless a filter field is being edited.
+    pub(super) fn select_all(&mut self) {
+        if self.editing.is_none() {
+            self.select(Target::All, false);
+        }
+    }
+
+    /// Escape: finishes filter editing and clears the selection.
+    pub(super) fn escape(&mut self) {
+        self.editing = None;
+        self.selection = None;
+    }
+
+    /// The selection as TSV, or the whole visible table when nothing is selected.
+    pub(super) fn selection_or_all_text(&mut self) -> Option<String> {
+        if self.selection.is_some() {
+            return self.copied_text();
+        }
+        self.select(Target::All, false);
+        let text = self.copied_text();
+        self.selection = None;
+        text
+    }
+
     fn copied_text(&self) -> Option<String> {
         let sel = self.selection.as_ref()?;
         if sel.cols.is_empty() {
@@ -402,7 +430,7 @@ impl Table {
 }
 
 impl ViewerView {
-    fn copy_table(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn copy_table(&mut self, cx: &mut Context<Self>) {
         if let ActiveDocument::Table(t) = &self.document
             && let Some(text) = t.copied_text()
         {
@@ -422,12 +450,7 @@ impl ViewerView {
         };
         let key = &event.keystroke;
         match (key.modifiers.platform, key.key.as_str()) {
-            (true, "c") => return self.copy_table(cx),
-            (true, "a") if t.editing.is_none() => t.select(Target::All, false),
-            (false, "escape") => {
-                t.editing = None;
-                t.selection = None;
-            }
+            // ⌘C, ⌘A and Escape arrive as actions (see `ViewerView::on_copy`).
             (false, "enter") => t.editing = None,
             _ => {
                 let Some(c) = t.editing else { return };

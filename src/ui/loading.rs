@@ -6,7 +6,7 @@ enum Loaded {
     Markdown(String, ParsedDocument, HashMap<String, usize>),
     Svg(String, Result<Arc<RenderedSvg>, String>),
     Table(crate::table_data::Data),
-    Image(MediaPath),
+    Image(MediaPath, Option<(f32, f32)>),
     Video(MediaPath),
     Text(blocks::Code),
 }
@@ -14,7 +14,14 @@ enum Loaded {
 fn read(path: &Path, theme: ThemeMode, owner: std::sync::Weak<()>) -> anyhow::Result<Loaded> {
     let kind = classify_path(path);
     match kind {
-        FileKind::Image => return Ok(Loaded::Image(MediaPath::open(path, owner)?)),
+        FileKind::Image => {
+            let media = MediaPath::open(path, owner)?;
+            let size = image::image_dimensions(media.path())
+                .ok()
+                .filter(|&(w, h)| w > 0 && h > 0)
+                .map(|(w, h)| (w as f32, h as f32));
+            return Ok(Loaded::Image(media, size));
+        }
         FileKind::Video => {
             let media = MediaPath::open(path, owner)?;
             if VideoSource::Local(media.path().to_owned()).is_native_avfoundation() {
@@ -114,7 +121,7 @@ impl ViewerView {
                         v.render_cache.insert_source(code);
                         ActiveDocument::PlainText { path, raw }
                     }
-                    Ok(Loaded::Image(path)) => ActiveDocument::Image { path },
+                    Ok(Loaded::Image(path, size)) => ActiveDocument::Image { path, size },
                     Ok(Loaded::Video(path)) => ActiveDocument::Video { path },
                     Ok(Loaded::Table(data)) => {
                         let mut t = table::Table::from_data(data);

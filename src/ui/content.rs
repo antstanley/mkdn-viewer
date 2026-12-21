@@ -1,12 +1,17 @@
-use gpui::{Context, FontWeight, ObjectFit, SharedString, div, img, prelude::*, px};
+use gpui::{
+    Context, FontWeight, MouseButton, MouseDownEvent, ObjectFit, SharedString, canvas, div, img,
+    prelude::*, px,
+};
 use std::collections::HashSet;
 
 use crate::frontmatter::{Frontmatter, PropertyValue};
 use crate::theme::{ThemePalette, TypeScale};
 use crate::ui::blocks::{RenderCtx, render_block_chunk, render_code_view, render_footnotes};
 use crate::ui::diagram::{
-    render_zoom_controls, render_zoomable_svg_canvas, resolve_effective_viewport,
+    STANDALONE_IMAGE, STANDALONE_SVG, ViewportContent, render_zoom_controls,
+    render_zoom_viewport, resolve_effective_viewport,
 };
+use crate::ui::selection;
 use crate::ui::video_player::{VideoBlockOptions, render_video_card};
 use crate::ui::{ActiveDocument, ViewerView};
 use crate::video::VideoSource;
@@ -31,10 +36,7 @@ pub fn render_content_pane(
     let scale = TypeScale::from_base(view.font_size);
     let standalone = matches!(
         view.document,
-        ActiveDocument::Svg { .. }
-            | ActiveDocument::Image { .. }
-            | ActiveDocument::Video { .. }
-            | ActiveDocument::PlainText { .. }
+        ActiveDocument::Image { .. } | ActiveDocument::Video { .. }
     );
     const READING_PADDING: f32 = 40.0;
 
@@ -51,7 +53,7 @@ pub fn render_content_pane(
         ActiveDocument::Table(table) => return table.render(pal, available_pane_px, cx),
         ActiveDocument::Markdown { raw, .. } => {
             if view.show_raw {
-                return div()
+                return selectable_pane(div(), view, cx)
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -84,7 +86,7 @@ pub fn render_content_pane(
                 let colors = pal.clone();
                 let column_width = (available_pane_px - 2.0 * READING_PADDING).max(1.0);
                 let media_width = max_width_px.unwrap_or(column_width).min(column_width);
-                return div()
+                return selectable_pane(div(), view, cx)
                     .flex_1()
                     .min_w(px(0.))
                     .h_full()
@@ -96,7 +98,7 @@ pub fn render_content_pane(
                     .child(
                         gpui::list(
                             view.markdown_list.clone(),
-                            cx.processor(move |v, i: usize, _, cx| {
+                            cx.processor(move |v, i: usize, _, cx| selection::row(i, || {
                                 let ActiveDocument::Markdown { path, parsed, rows, .. } = &v.document
                                 else {
                                     return div().into_any_element();
@@ -175,7 +177,7 @@ pub fn render_content_pane(
                                             .child(child),
                                     )
                                     .into_any_element()
-                            }),
+                            })),
                         )
                         .size_full(),
                     )
@@ -198,175 +200,166 @@ pub fn render_content_pane(
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "image.svg".to_string());
             let show_src = *show_source;
-            let svg_diag_id = "standalone-svg";
-            let svg_state = view.diagram_states.get(svg_diag_id);
-            let svg_dragging = view
-                .active_diagram_drag
-                .as_ref()
-                .is_some_and(|d| d.diagram_id == svg_diag_id);
-            let fallback_vw = available_pane_px;
-            let svg_zoom_controls = if !show_src {
-                result.and_then(|r| r.as_ref().ok()).map(|svg| {
-                    let eff = resolve_effective_viewport(
-                        svg_state,
+            let rendered = result.and_then(|r| r.as_ref().ok());
+            let controls = rendered.filter(|_| !show_src).map(|svg| {
+                graphic_zoom_controls(
+                    view,
+                    STANDALONE_SVG,
+                    svg.logical_width,
+                    svg.logical_height,
+                    available_pane_px,
+                    pal,
+                    scale,
+                    cx,
+                )
+            });
+            let toggle = div()
+                .id("btn-svg-toggle-source")
+                .cursor_pointer()
+                .px(px(9.0))
+                .py(px(3.0))
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(pal.border)
+                .bg(pal.surface_card)
+                .hover(|s| s.bg(pal.surface_hover))
+                .text_size(px((scale.sm - 1.5).max(11.5)))
+                .text_color(pal.text_secondary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let ActiveDocument::Svg { show_source, .. } = &mut this.document {
+                        *show_source = !*show_source;
+                        cx.notify();
+                    }
+                }))
+                .child(if show_src { "View Vector" } else { "View XML" })
+                .into_any_element();
+            let header = graphic_header(
+                file_name,
+                rendered.map(|svg| (svg.logical_width, svg.logical_height)),
+                controls,
+                Some(toggle),
+                view.font_size,
+                pal,
+            );
+            let body = if show_src {
+                render_code_view(
+                    "standalone-svg-src",
+                    Some("xml"),
+                    raw,
+                    pal,
+                    scale,
+                    view.copied_block.as_ref().map(|(id, _)| id.as_str()),
+                    &view.render_cache,
+                    cx,
+                )
+                .flex_1()
+                .min_h(px(0.))
+                .into_any_element()
+            } else {
+                match result {
+                    Some(Ok(svg)) => render_zoom_viewport(
+                        STANDALONE_SVG,
                         svg.logical_width,
                         svg.logical_height,
-                        fallback_vw,
-                    );
-                    render_zoom_controls(
-                        svg_diag_id,
-                        svg.logical_width,
-                        svg.logical_height,
-                        fallback_vw,
-                        eff,
-                        svg_state.is_some_and(|s| s.expanded),
+                        ViewportContent::Svg(svg.clone()),
+                        view.diagram_states.get(STANDALONE_SVG),
+                        is_dragging(view, STANDALONE_SVG),
+                        available_pane_px,
+                        pal.surface_card,
                         pal,
                         scale,
                         cx,
-                    )
-                })
-            } else {
-                None
+                    ),
+                    Some(Err(err)) => div()
+                        .m_4()
+                        .p_4()
+                        .rounded(px(8.0))
+                        .bg(pal.callout_danger.bg)
+                        .border_1()
+                        .border_color(pal.callout_danger.border)
+                        .text_color(pal.callout_danger.title)
+                        .text_sm()
+                        .child(format!("SVG render error: {err}"))
+                        .into_any_element(),
+                    None => div()
+                        .p_4()
+                        .text_sm()
+                        .text_color(pal.text_muted)
+                        .child("Rendering SVG…")
+                        .into_any_element(),
+                }
             };
-
-            scroll_children.push(
+            let column = if show_src {
+                selectable_pane(div(), view, cx)
+            } else {
                 div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .w_full()
-                    .when(show_src, |el| el.h_full())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap_2()
-                            .px_4()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(pal.border)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .font_family(pal.heading_font)
-                                            .text_size(px(view.font_size * 1.4))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(pal.text_heading)
-                                            .child(file_name),
-                                    )
-                                    .when_some(result.and_then(|r| r.as_ref().ok()), |el, svg| {
-                                        el.child(
-                                            div()
-                                                .px_2()
-                                                .py(px(2.0))
-                                                .rounded(px(4.0))
-                                                .bg(pal.bg_tag)
-                                                .text_xs()
-                                                .text_color(pal.text_tag)
-                                                .child(format!(
-                                                    "{:.0} × {:.0} px",
-                                                    svg.logical_width, svg.logical_height
-                                                )),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .when_some(svg_zoom_controls, |el, ctrl| el.child(ctrl))
-                                    .child(
-                                        div()
-                                            .id("btn-svg-toggle-source")
-                                            .cursor_pointer()
-                                            .px(px(9.0))
-                                            .py(px(3.0))
-                                            .rounded(px(5.0))
-                                            .border_1()
-                                            .border_color(pal.border)
-                                            .bg(pal.surface_card)
-                                            .hover(|s| s.bg(pal.surface_hover))
-                                            .text_size(px((scale.sm - 1.5).max(11.5)))
-                                            .text_color(pal.text_secondary)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if let ActiveDocument::Svg { show_source, .. } =
-                                                    &mut this.document
-                                                {
-                                                    *show_source = !*show_source;
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child(if show_src {
-                                                "View Vector"
-                                            } else {
-                                                "View XML"
-                                            }),
-                                    ),
-                            ),
-                    )
-                    .child(if show_src {
-                        render_code_view(
-                            "standalone-svg-src",
-                            Some("xml"),
-                            raw,
-                            pal,
-                            scale,
-                            view.copied_block.as_ref().map(|(id, _)| id.as_str()),
-                            &view.render_cache,
-                            cx,
-                        )
-                        .flex_1()
-                        .min_h(px(0.))
-                        .into_any_element()
-                    } else {
-                        match result {
-                            Some(Ok(svg)) => div()
-                                .w_full()
-                                .overflow_hidden()
-                                .child(render_zoomable_svg_canvas(
-                                    svg_diag_id,
-                                    svg.clone(),
-                                    svg_state,
-                                    svg_dragging,
-                                    fallback_vw,
-                                    false,
-                                    pal,
-                                    scale,
-                                    cx,
-                                ))
-                                .into_any_element(),
-                            Some(Err(err)) => div()
-                                .p_4()
-                                .rounded(px(8.0))
-                                .bg(pal.callout_danger.bg)
-                                .border_1()
-                                .border_color(pal.callout_danger.border)
-                                .text_color(pal.callout_danger.title)
-                                .text_sm()
-                                .child(format!("SVG render error: {err}"))
-                                .into_any_element(),
-                            None => div()
-                                .p_4()
-                                .text_sm()
-                                .text_color(pal.text_muted)
-                                .child("Rendering SVG…")
-                                .into_any_element(),
-                        }
-                    })
-                    .into_any_element(),
-            );
+            };
+            return column
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .bg(pal.canvas_bg)
+                .font_family(pal.prose_font)
+                .text_size(px(scale.base))
+                .line_height(px(scale.body_lh))
+                .text_color(pal.text_primary)
+                .child(header)
+                .child(body)
+                .into_any_element();
         }
-        ActiveDocument::Image { path } => {
+        ActiveDocument::Image {
+            path,
+            size: Some((w, h)),
+        } => {
+            let file_name = path
+                .original
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "image".to_string());
+            let controls = graphic_zoom_controls(
+                view,
+                STANDALONE_IMAGE,
+                *w,
+                *h,
+                available_pane_px,
+                pal,
+                scale,
+                cx,
+            );
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .bg(pal.canvas_bg)
+                .text_color(pal.text_primary)
+                .child(graphic_header(
+                    file_name,
+                    Some((*w, *h)),
+                    Some(controls),
+                    None,
+                    view.font_size,
+                    pal,
+                ))
+                .child(render_zoom_viewport(
+                    STANDALONE_IMAGE,
+                    *w,
+                    *h,
+                    ViewportContent::Image(path.path().to_path_buf()),
+                    view.diagram_states.get(STANDALONE_IMAGE),
+                    is_dragging(view, STANDALONE_IMAGE),
+                    available_pane_px,
+                    pal.surface_card,
+                    pal,
+                    scale,
+                    cx,
+                ))
+                .into_any_element();
+        }
+        ActiveDocument::Image { path, size: None } => {
             scroll_children.push(
                 div()
                     .w_full()
@@ -409,7 +402,13 @@ pub fn render_content_pane(
         }
         ActiveDocument::PlainText { path, raw } => {
             let ext = crate::file_input::extension(path);
-            return render_code_view(
+            return selectable_pane(div(), view, cx)
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .child(render_code_view(
                 "plain-text-file",
                 ext,
                 raw,
@@ -420,8 +419,8 @@ pub fn render_content_pane(
                 cx,
             )
             .flex_1()
-            .h_full()
-            .text_color(pal.text_primary)
+            .min_h(px(0.))
+            .text_color(pal.text_primary))
             .into_any_element();
         }
         ActiveDocument::Error { path, message } => {
@@ -518,6 +517,113 @@ pub fn render_content_pane(
         .text_color(pal.text_primary)
         .children(scroll_children)
         .into_any_element()
+}
+
+/// Makes a pane start, extend and clear text selections on mouse down, and records its
+/// bounds for auto-scrolling while dragging a selection.
+fn selectable_pane(
+    el: gpui::Div,
+    view: &ViewerView,
+    cx: &mut Context<ViewerView>,
+) -> gpui::Div {
+    let viewport = view.selection.viewport.clone();
+    el.relative()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.selection_mouse_down(event, cx);
+            }),
+        )
+        .child(
+            canvas(move |bounds, _, _| viewport.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+}
+
+fn is_dragging(view: &ViewerView, id: &str) -> bool {
+    view.active_diagram_drag
+        .as_ref()
+        .is_some_and(|d| d.diagram_id == id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn graphic_zoom_controls(
+    view: &ViewerView,
+    id: &str,
+    dw: f32,
+    dh: f32,
+    fallback_vw: f32,
+    pal: &ThemePalette,
+    scale: TypeScale,
+    cx: &mut Context<ViewerView>,
+) -> gpui::AnyElement {
+    let state = view.diagram_states.get(id);
+    let eff = resolve_effective_viewport(state, dw, dh, fallback_vw);
+    render_zoom_controls(id, dw, dh, fallback_vw, eff, false, true, pal, scale, cx)
+}
+
+/// Header bar for the standalone SVG and image viewer.
+fn graphic_header(
+    file_name: String,
+    natural_size: Option<(f32, f32)>,
+    controls: Option<gpui::AnyElement>,
+    extra: Option<gpui::AnyElement>,
+    font_size: f32,
+    pal: &ThemePalette,
+) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .flex_wrap()
+        .gap_2()
+        .px_4()
+        .py_2()
+        .border_b_1()
+        .border_color(pal.border)
+        .font_family(pal.ui_font)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .font_family(pal.heading_font)
+                        .text_size(px(font_size * 1.4))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(pal.text_heading)
+                        .truncate()
+                        .child(file_name),
+                )
+                .when_some(natural_size, |el, (w, h)| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(pal.bg_tag)
+                            .text_xs()
+                            .text_color(pal.text_tag)
+                            .child(format!("{w:.0} × {h:.0} px")),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .children(controls)
+                .children(extra),
+        )
 }
 
 fn render_frontmatter_card(

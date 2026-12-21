@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveText, ObjectFit, SharedString, StyledText, div,
+    AnyElement, Context, FontWeight, InteractiveText, ObjectFit, SharedString, div,
     img, prelude::*, px, relative,
 };
 use std::collections::{HashMap, HashSet};
@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use crate::markdown::ParsedDocument;
+use super::selection::{self, Sep};
 use super::styled::build_styled_text;
 use crate::theme::ThemeMode;
 use crate::markdown::inline::{InlineNode, plain_text};
@@ -159,7 +160,7 @@ pub(super) fn render_block_chunk(
                 1..=3 => FontWeight::BOLD,
                 _ => FontWeight::SEMIBOLD,
             };
-            let text_el = render_inlines(id_prefix, inlines, pal, cx);
+            let text_el = render_inlines(id_prefix, inlines, pal, Sep::Block, cx);
 
             let mut heading = div()
                 .flex()
@@ -207,7 +208,13 @@ pub(super) fn render_block_chunk(
                 .w_full()
                 .mb(px(mb))
                 .line_height(px(sc.body_lh))
-                .child(render_inlines(id_prefix, inlines, pal, cx))
+                .child(render_inlines(
+                    id_prefix,
+                    inlines,
+                    pal,
+                    if ctx.nested { Sep::Line } else { Sep::Block },
+                    cx,
+                ))
                 .into_any_element()
         }
 
@@ -280,7 +287,7 @@ pub(super) fn render_block_chunk(
                 .text_size(px(sc.base * 1.12))
                 .line_height(px(sc.base * 1.12 * 1.45))
                 .text_color(pal.text_heading)
-                .child(pretty.clone())
+                .child(plain_selectable(pretty.clone(), Sep::Block))
                 .into_any_element()
         }
 
@@ -713,7 +720,7 @@ pub(super) fn render_block_chunk(
             .w_full()
             .mb(px(sc.paragraph_gap))
             .text_color(pal.text_secondary)
-            .child(text.clone())
+            .child(plain_selectable(text.clone(), Sep::Block))
             .into_any_element(),
     }
 }
@@ -819,8 +826,13 @@ pub(super) fn render_code_view(
         .child({
             let color = pal.text_muted;
             let line_element = move |i: usize, line: &HighlightedLine| {
-                let text =
-                    StyledText::new(line.text.clone()).with_highlights(line.highlights.clone());
+                let text = selection::text(
+                    line.text.clone(),
+                    line.highlights.clone(),
+                    Vec::new(),
+                    if i == 0 { Sep::Block } else { Sep::Line },
+                    IntoElement::into_any_element,
+                );
                 div()
                     .flex()
                     .flex_row()
@@ -856,7 +868,9 @@ pub(super) fn render_code_view(
                         highlighted.lines.len(),
                         move |range, _, _| {
                             range
-                                .map(|i| line_element(i, &highlighted.lines[i]))
+                                .map(|i| {
+                                    selection::row(i, || line_element(i, &highlighted.lines[i]))
+                                })
                                 .collect()
                         },
                     )
@@ -914,6 +928,7 @@ fn render_mermaid_block(
                 fallback_vw,
                 eff,
                 state.is_some_and(|s| s.expanded),
+                false,
                 pal,
                 sc,
                 cx,
@@ -1571,6 +1586,7 @@ fn render_table(
                      align: TableAlign,
                      is_header: bool,
                      is_last_col: bool,
+                     sep: Sep,
                      cx: &mut Context<ViewerView>| {
         // Use a column-direction flex cell with definite relative width + min_w(0) + overflow_hidden
         // so GPUI StyledText/InteractiveText wraps cleanly at word boundaries inside every column.
@@ -1602,7 +1618,7 @@ fn render_table(
             div()
                 .w_full()
                 .min_w(px(0.0))
-                .child(render_inlines(&cell_id, inlines, pal, cx)),
+                .child(render_inlines(&cell_id, inlines, pal, sep, cx)),
         )
     };
 
@@ -1640,6 +1656,10 @@ fn render_table(
                             align_of(c),
                             true,
                             c + 1 == col_count,
+                            match c {
+                                0 => Sep::Block,
+                                _ => Sep::Cell,
+                            },
                             cx,
                         )
                     })),
@@ -1669,6 +1689,11 @@ fn render_table(
                     align_of(c),
                     false,
                     c + 1 == col_count,
+                    match (c, r_idx == 0 && table.headers.is_empty()) {
+                        (0, true) => Sep::Block,
+                        (0, false) => Sep::Line,
+                        _ => Sep::Cell,
+                    },
                     cx,
                 )
             }))
@@ -1745,10 +1770,15 @@ pub fn render_footnotes(
         .into_any_element()
 }
 
+fn plain_selectable(text: String, sep: Sep) -> AnyElement {
+    selection::text(text, Vec::new(), Vec::new(), sep, IntoElement::into_any_element)
+}
+
 fn render_inlines(
     id_prefix: &str,
     inlines: &[InlineNode],
     pal: &ThemePalette,
+    sep: Sep,
     cx: &mut Context<ViewerView>,
 ) -> AnyElement {
     let built = build_styled_text(inlines, pal);
@@ -1757,23 +1787,37 @@ fn render_inlines(
     }
 
     if built.links.is_empty() {
-        return built.into_styled_text().into_any_element();
+        return selection::text(
+            built.text,
+            built.highlights,
+            built.font_overrides,
+            sep,
+            IntoElement::into_any_element,
+        );
     }
 
     let ranges: Vec<_> = built.links.iter().map(|l| l.range.clone()).collect();
     let targets: Vec<_> = built.links.iter().map(|l| l.target.clone()).collect();
-    let styled = built.into_styled_text();
     let entity = cx.entity().downgrade();
+    let id = SharedString::from(format!("itxt-{id_prefix}"));
 
-    InteractiveText::new(SharedString::from(format!("itxt-{id_prefix}")), styled)
-        .on_click(ranges, move |range_ix, window, cx| {
-            if let Some(target) = targets.get(range_ix).cloned() {
-                let _ = entity.update(cx, |view, cx| {
-                    view.navigate_link(target, window, cx);
-                });
-            }
-        })
-        .into_any_element()
+    selection::text(
+        built.text,
+        built.highlights,
+        built.font_overrides,
+        sep,
+        move |styled| {
+            InteractiveText::new(id, styled)
+                .on_click(ranges, move |range_ix, window, cx| {
+                    if let Some(target) = targets.get(range_ix).cloned() {
+                        let _ = entity.update(cx, |view, cx| {
+                            view.navigate_link(target, window, cx);
+                        });
+                    }
+                })
+                .into_any_element()
+        },
+    )
 }
 
 fn callout_colors(kind: CalloutKind, pal: &ThemePalette) -> CalloutColors {

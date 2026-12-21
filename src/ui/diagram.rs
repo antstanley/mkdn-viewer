@@ -1,6 +1,7 @@
 use gpui::{
     AnyElement, Bounds, Context, Corners, CursorStyle, FontWeight, MouseButton, MouseDownEvent,
-    PinchEvent, Pixels, Point, ScrollEvent, SharedString, canvas, div, point, prelude::*, px, size,
+    PinchEvent, Pixels, Point, ScrollEvent, SharedString, canvas, div, img, point,
+    prelude::*, px, size,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,6 +14,14 @@ use crate::ui::ViewerView;
 pub const MIN_ZOOM: f32 = 0.10;
 pub const MAX_ZOOM: f32 = 4.0;
 pub const ZOOM_STEP: f32 = 1.25;
+/// Zoom levels that ⌘+ / ⌘- step through in the standalone SVG and image viewer.
+pub const ZOOM_PRESETS: [f32; 12] = [
+    0.10, 0.25, 0.33, 0.50, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0,
+];
+/// Preset buttons shown in the standalone viewer header.
+const PRESET_BUTTONS: [f32; 4] = [0.25, 0.5, 1.0, 2.0];
+pub const STANDALONE_SVG: &str = "standalone-svg";
+pub const STANDALONE_IMAGE: &str = "standalone-image";
 const COMPACT_LARGE_H: f32 = 540.0;
 const EXPANDED_H: f32 = 760.0;
 const MIN_CANVAS_H: f32 = 180.0;
@@ -30,6 +39,18 @@ pub struct DiagramViewportState {
     pub expanded: bool,
     /// Last prepainted screen bounds of the viewport canvas for cursor-centered zooming.
     pub last_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The viewport fills the whole content pane (standalone SVG and image files) and
+    /// opens fitted to it.
+    pub fill: bool,
+}
+
+impl DiagramViewportState {
+    pub fn filling() -> Self {
+        Self {
+            fill: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for DiagramViewportState {
@@ -40,6 +61,7 @@ impl Default for DiagramViewportState {
             user_controlled: false,
             expanded: false,
             last_bounds: Rc::new(Cell::new(Bounds::default())),
+            fill: false,
         }
     }
 }
@@ -131,6 +153,55 @@ pub fn compute_initial_layout(
     (1.0, vh, pan)
 }
 
+/// The next preset zoom level above (or below) `zoom`.
+pub fn next_preset(zoom: f32, zoom_in: bool) -> f32 {
+    let next = if zoom_in {
+        ZOOM_PRESETS.iter().copied().find(|&z| z > zoom * 1.01)
+    } else {
+        ZOOM_PRESETS.iter().rev().copied().find(|&z| z < zoom * 0.99)
+    };
+    next.unwrap_or(if zoom_in { MAX_ZOOM } else { MIN_ZOOM })
+}
+
+/// Viewport height used before a filling viewport has been measured.
+const FILL_FALLBACK_H: f32 = 600.0;
+
+fn resolve_fill_viewport(
+    state: &DiagramViewportState,
+    dw: f32,
+    dh: f32,
+    fallback_vw: f32,
+) -> EffectiveViewport {
+    let measured = state.last_bounds.get();
+    let vw = Some(f32::from(measured.size.width))
+        .filter(|w| *w > 120.0)
+        .unwrap_or(fallback_vw.max(320.0));
+    let vh = Some(f32::from(measured.size.height))
+        .filter(|h| *h > 120.0)
+        .unwrap_or(FILL_FALLBACK_H);
+    let fit_zoom = compute_fit_zoom(dw, dh, vw, vh);
+    // Open fitted to the pane, but never enlarge a small graphic beyond 100%.
+    let zoom = state
+        .zoom
+        .unwrap_or(fit_zoom.min(1.0))
+        .clamp(MIN_ZOOM, MAX_ZOOM);
+    let pan = if state.user_controlled {
+        clamp_pan(state.pan, dw, dh, zoom, vw, vh)
+    } else {
+        Point {
+            x: (vw - dw * zoom) * 0.5,
+            y: (vh - dh * zoom) * 0.5,
+        }
+    };
+    EffectiveViewport {
+        zoom,
+        pan,
+        viewport_w: vw,
+        viewport_h: vh,
+        fit_zoom,
+    }
+}
+
 pub fn compute_fit_zoom(dw: f32, dh: f32, vw: f32, vh: f32) -> f32 {
     let inner_w = (vw - INITIAL_PAD * 2.0).max(120.0);
     let inner_h = (vh - INITIAL_PAD * 2.0).max(120.0);
@@ -180,6 +251,9 @@ pub fn resolve_effective_viewport(
     dh: f32,
     fallback_vw: f32,
 ) -> EffectiveViewport {
+    if let Some(state) = state.filter(|s| s.fill) {
+        return resolve_fill_viewport(state, dw, dh, fallback_vw);
+    }
     let expanded = state.is_some_and(|s| s.expanded);
     let measured_vw = state
         .map(|s| f32::from(s.last_bounds.get().size.width))
@@ -237,6 +311,7 @@ pub fn render_zoom_controls(
     fallback_vw: f32,
     eff: EffectiveViewport,
     is_expanded: bool,
+    fill: bool,
     pal: &ThemePalette,
     sc: TypeScale,
     cx: &mut Context<ViewerView>,
@@ -379,8 +454,50 @@ pub fn render_zoom_controls(
                 }))
                 .child("Fit"),
         )
+        // Preset zoom levels (standalone viewer)
+        .when(fill, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(pal.border)
+                    .bg(pal.surface_card)
+                    .overflow_hidden()
+                    .children(PRESET_BUTTONS.iter().enumerate().map(|(i, &level)| {
+                        let id = diagram_id.to_string();
+                        let active = (eff.zoom - level).abs() < 0.005;
+                        div()
+                            .id(SharedString::from(format!("diag-preset-{i}-{diagram_id}")))
+                            .cursor_pointer()
+                            .px(px(7.0))
+                            .py(px(3.0))
+                            .when(i + 1 < PRESET_BUTTONS.len(), |el| {
+                                el.border_r_1().border_color(pal.border_subtle)
+                            })
+                            .bg(if active {
+                                pal.surface_active
+                            } else {
+                                pal.surface_card
+                            })
+                            .hover(|s| s.bg(pal.surface_hover))
+                            .text_size(px(btn_font))
+                            .text_color(if active {
+                                pal.text_heading
+                            } else {
+                                pal.text_secondary
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.diagram_set_zoom(&id, level, dw, dh, fallback_vw, cx);
+                            }))
+                            .child(format!("{:.0}%", level * 100.0))
+                    })),
+            )
+        })
         // Expand / Compact workspace button
-        .child(
+        .when(!fill, |el| el.child(
             div()
                 .id(SharedString::from(format!("diag-exp-{diagram_id}")))
                 .cursor_pointer()
@@ -409,8 +526,16 @@ pub fn render_zoom_controls(
                     this.diagram_toggle_expand(&id_exp, cx);
                 }))
                 .child(if is_expanded { "Compact" } else { "Expand" }),
-        )
+        ))
         .into_any_element()
+}
+
+/// What a zoom viewport displays.
+pub enum ViewportContent {
+    /// A vector graphic, rasterized per viewport tile at the current zoom.
+    Svg(Arc<RenderedSvg>),
+    /// A raster image file with its natural size in pixels.
+    Image(std::path::PathBuf),
 }
 
 /// Renders an interactive, Retina-sharp vector SVG/Mermaid viewport supporting:
@@ -429,20 +554,52 @@ pub fn render_zoomable_svg_canvas(
     sc: TypeScale,
     cx: &mut Context<ViewerView>,
 ) -> AnyElement {
-    let dw = graphic.logical_width;
-    let dh = graphic.logical_height;
+    let (dw, dh) = (graphic.logical_width, graphic.logical_height);
+    render_zoom_viewport(
+        diagram_id,
+        dw,
+        dh,
+        ViewportContent::Svg(graphic),
+        state,
+        is_dragging,
+        fallback_vw,
+        canvas_backdrop_color(pal.mode, is_mermaid, pal),
+        pal,
+        sc,
+        cx,
+    )
+}
+
+/// A pannable, zoomable viewport for an SVG or raster image of logical size `dw × dh`.
+///
+/// A filling viewport (see [`DiagramViewportState::fill`]) takes all remaining height in
+/// its flex column, and plain scrolling pans the graphic instead of the page.
+#[allow(clippy::too_many_arguments)]
+pub fn render_zoom_viewport(
+    diagram_id: &str,
+    dw: f32,
+    dh: f32,
+    content: ViewportContent,
+    state: Option<&DiagramViewportState>,
+    is_dragging: bool,
+    fallback_vw: f32,
+    backdrop: gpui::Hsla,
+    pal: &ThemePalette,
+    sc: TypeScale,
+    cx: &mut Context<ViewerView>,
+) -> AnyElement {
     let eff = resolve_effective_viewport(state, dw, dh, fallback_vw);
+    let fill = state.is_some_and(|s| s.fill);
     let bounds_cell = state
         .map(|s| s.last_bounds.clone())
         .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
 
-    let backdrop = canvas_backdrop_color(pal.mode, is_mermaid, pal);
     let can_pan = dw * eff.zoom > eff.viewport_w - 8.0 || dh * eff.zoom > eff.viewport_h - 8.0;
 
     let id_down = diagram_id.to_string();
     let id_scroll = diagram_id.to_string();
     let id_pinch = diagram_id.to_string();
-    let bounds_prepaint = bounds_cell.clone();
+    let bounds_measure = bounds_cell.clone();
     let bounds_down = bounds_cell.clone();
     let bounds_scroll = bounds_cell.clone();
     let bounds_pinch = bounds_cell;
@@ -450,44 +607,73 @@ pub fn render_zoomable_svg_canvas(
     let pan = eff.pan;
     let zoom = eff.zoom;
 
-    let vector_canvas = canvas(
-        move |bounds, _window, _cx| {
-            bounds_prepaint.set(bounds);
-            bounds
-        },
-        move |bounds, _, window, _cx| {
-            // Reclaim any evicted tile textures from the GPU sprite atlas
-            for stale in take_evicted_tile_images() {
-                let _ = window.drop_image(stale);
-            }
-
-            let vw = f32::from(bounds.size.width).max(1.0);
-            let vh = f32::from(bounds.size.height).max(1.0);
-            let dpr = window.scale_factor();
-
-            if let Ok(Some(tile)) = graphic.render_viewport(vw, vh, pan.x, pan.y, zoom, dpr) {
-                let img_bounds = Bounds {
-                    origin: bounds.origin + point(px(pan.x + tile.origin_x), px(pan.y + tile.origin_y)),
-                    size: size(px(tile.width), px(tile.height)),
-                };
-                let _ = window.paint_image(
-                    bounds,
-                    img_bounds,
-                    Corners::default(),
-                    tile.image,
-                    0,
-                    false,
-                );
+    // Records the viewport's screen bounds for cursor-anchored zooming. A filling
+    // viewport sizes its graphic from these, so it redraws once when they change.
+    let measure = canvas(
+        move |bounds, window, _cx| {
+            let previous = bounds_measure.replace(bounds);
+            if fill && previous.size != bounds.size {
+                window.request_animation_frame();
             }
         },
+        |_, _, _, _| {},
     )
+    .absolute()
     .size_full();
+
+    let graphic: AnyElement = match content {
+        ViewportContent::Svg(graphic) => canvas(
+            |bounds, _window, _cx| bounds,
+            move |bounds, _, window, _cx| {
+                // Reclaim any evicted tile textures from the GPU sprite atlas
+                for stale in take_evicted_tile_images() {
+                    let _ = window.drop_image(stale);
+                }
+
+                let vw = f32::from(bounds.size.width).max(1.0);
+                let vh = f32::from(bounds.size.height).max(1.0);
+                let dpr = window.scale_factor();
+
+                if let Ok(Some(tile)) = graphic.render_viewport(vw, vh, pan.x, pan.y, zoom, dpr) {
+                    let img_bounds = Bounds {
+                        origin: bounds.origin
+                            + point(px(pan.x + tile.origin_x), px(pan.y + tile.origin_y)),
+                        size: size(px(tile.width), px(tile.height)),
+                    };
+                    let _ = window.paint_image(
+                        bounds,
+                        img_bounds,
+                        Corners::default(),
+                        tile.image,
+                        0,
+                        false,
+                    );
+                }
+            },
+        )
+        .size_full()
+        .into_any_element(),
+        ViewportContent::Image(path) => div()
+            .absolute()
+            .left(px(pan.x))
+            .top(px(pan.y))
+            .w(px(dw * zoom))
+            .h(px(dh * zoom))
+            .child(img(path).size_full())
+            .into_any_element(),
+    };
 
     let mut container = div()
         .id(SharedString::from(format!("diag-viewport-{diagram_id}")))
         .relative()
         .w_full()
-        .h(px(eff.viewport_h))
+        .map(|el| {
+            if fill {
+                el.flex_1().min_h(px(0.0))
+            } else {
+                el.h(px(eff.viewport_h))
+            }
+        })
         .bg(backdrop)
         .overflow_hidden()
         .cursor(if is_dragging {
@@ -511,8 +697,9 @@ pub fn render_zoomable_svg_canvas(
             }),
         )
         .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+            let delta = event.delta.pixel_delta(px(24.0));
             if event.modifiers.platform || event.modifiers.control {
-                let dy = f32::from(event.delta.pixel_delta(px(24.0)).y);
+                let dy = f32::from(delta.y);
                 if dy.abs() > 0.01 {
                     let factor = (1.0 + dy * 0.0045).clamp(0.75, 1.35);
                     let cur_bounds = bounds_scroll.get();
@@ -532,6 +719,16 @@ pub fn render_zoomable_svg_canvas(
                     );
                     cx.stop_propagation();
                 }
+            } else if fill {
+                this.diagram_pan_by(
+                    &id_scroll,
+                    point(f32::from(delta.x), f32::from(delta.y)),
+                    dw,
+                    dh,
+                    fallback_vw,
+                    cx,
+                );
+                cx.stop_propagation();
             }
         }))
         .on_pinch(cx.listener(move |this, event: &PinchEvent, _, cx| {
@@ -555,10 +752,13 @@ pub fn render_zoomable_svg_canvas(
                 cx.stop_propagation();
             }
         }))
-        .child(vector_canvas);
+        .child(measure)
+        .child(graphic);
 
     // Subtle bottom-right interaction hint pill
-    let hint_text = if can_pan {
+    let hint_text = if fill {
+        "Scroll or drag to pan · Pinch, ⌘+Scroll or ⌘+/⌘− to zoom · ⌘0 100% · ⌘9 Fit"
+    } else if can_pan {
         "Drag to pan · Pinch or ⌘+Scroll to zoom · Double-click Fit / 100%"
     } else {
         "Pinch or ⌘+Scroll to zoom · Drag to pan"

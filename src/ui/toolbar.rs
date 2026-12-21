@@ -38,6 +38,12 @@ pub fn render_toolbar(
     let theme_mode = view.theme_mode;
     let is_markdown = matches!(view.document, ActiveDocument::Markdown { .. });
     let show_raw = view.show_raw;
+    let can_copy = view.can_copy();
+    let has_selection = view.has_selection();
+    let copied = view
+        .copied_block
+        .as_ref()
+        .is_some_and(|(id, _)| id == crate::ui::TOOLBAR_COPY_ID);
 
     div()
         .id("top-toolbar")
@@ -266,6 +272,44 @@ pub fn render_toolbar(
                                         format!("{}ch", w.short_label())
                                     })
                             })),
+                    )
+                })
+                // Copy: the selection, or the whole file when nothing is selected (⌘C)
+                .when(can_copy, |el| {
+                    el.child(
+                        div()
+                            .id("btn-copy")
+                            .cursor_pointer()
+                            .px(px(9.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(if copied {
+                                pal.callout_tip.border
+                            } else {
+                                pal.border
+                            })
+                            .bg(if copied {
+                                pal.callout_tip.bg
+                            } else {
+                                pal.surface_card
+                            })
+                            .hover(|s| s.bg(pal.surface_hover))
+                            .text_color(if copied {
+                                pal.callout_tip.title
+                            } else {
+                                pal.text_secondary
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.copy_from_toolbar(cx);
+                            }))
+                            .child(if copied {
+                                "Copied ✓"
+                            } else if has_selection {
+                                "Copy Selection"
+                            } else {
+                                "Copy"
+                            }),
                     )
                 })
                 // Theme mode toggle (Paper & HB2 <-> Blackboard & Chalk)
