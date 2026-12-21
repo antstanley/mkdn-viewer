@@ -7,6 +7,8 @@ mod styled;
 mod loading;
 mod images;
 mod selection;
+mod file_icons;
+mod language_icons;
 pub mod toolbar;
 pub mod video_player;
 
@@ -106,6 +108,9 @@ pub struct ViewerView {
     pub theme_mode: ThemeMode,
     pub content_width: ContentWidth,
     pub sidebar_open: bool,
+    pub sidebar_width: f32,
+    /// Active drag of the sidebar's right edge.
+    pub sidebar_resize: Option<sidebar::SidebarResize>,
     pub show_raw: bool,
     pub font_size: f32,
 
@@ -183,6 +188,8 @@ impl ViewerView {
             theme_mode,
             content_width,
             sidebar_open: !args.no_sidebar,
+            sidebar_width: sidebar::DEFAULT_WIDTH,
+            sidebar_resize: None,
             show_raw: false,
             // Webaloha typography guide recommends 16–18px body text; 17px sits right in the sweet spot.
             font_size: 17.0,
@@ -1063,7 +1070,7 @@ impl ViewerView {
 
     fn pane_width(&self, window: &Window) -> f32 {
         (f32::from(window.viewport_size().width)
-            - if self.sidebar_open { sidebar::WIDTH } else { 0.0 })
+            - if self.sidebar_open { self.sidebar_width } else { 0.0 })
         .max(320.0)
     }
 
@@ -1274,7 +1281,7 @@ impl Render for ViewerView {
         }
         let max_width_px = self.max_content_width_px(window, &pal);
         let available_pane_px = (f32::from(window.viewport_size().width)
-            - if self.sidebar_open { sidebar::WIDTH } else { 0.0 })
+            - if self.sidebar_open { self.sidebar_width } else { 0.0 })
             .max(320.0);
 
         self.images.update(cx, |images, _| images.begin_frame());
@@ -1294,7 +1301,23 @@ impl Render for ViewerView {
             .key_context("MkdnViewer")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::table_key))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            .when(self.sidebar_resize.is_some(), |el| {
+                el.cursor(gpui::CursorStyle::ResizeLeftRight)
+            })
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if let Some(drag) = this.sidebar_resize {
+                    if !event.dragging() {
+                        this.sidebar_resize = None;
+                    } else {
+                        let x = f32::from(event.position.x);
+                        this.sidebar_width = sidebar::clamp_width(
+                            drag.start_width + x - drag.start_x,
+                            f32::from(window.viewport_size().width),
+                        );
+                    }
+                    cx.notify();
+                    return;
+                }
                 if let ActiveDocument::Table(t) = &mut this.document
                     && event.dragging() && t.drag_to(event.position.x.into())
                 {
@@ -1315,6 +1338,9 @@ impl Render for ViewerView {
                     this.diagram_mouse_up(cx);
                     this.video_scrub_mouse_up(cx);
                     this.selection.dragging = false;
+                    if this.sidebar_resize.take().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_action(cx.listener(Self::on_toggle_sidebar))

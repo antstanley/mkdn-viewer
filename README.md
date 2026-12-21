@@ -10,6 +10,8 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
   - **Typography**: Clean macOS **SF Pro** sans-serif across all prose, headings, and UI, paired with bundled **Nordwand Mono** (SIL OFL) for code blocks and inline code, built on a disciplined modular type scale and paragraph/heading vertical rhythm.
 - **2-Pane Workspace**
   - **Collapsible Left Sidebar**: Recursive file-tree viewer showing the current folder and its children, directory expand/collapse, dot-prefixed folders visible by default, hidden-file toggle, active-file indicator, and live filesystem watching.
+  - **File-type icons**: full-colour language icons from [vscode-icons](https://github.com/vscode-icons/vscode-icons) for every source file the viewer syntax-highlights (Rust, Python, TypeScript, Go, C/C++, Swift, JSON, YAML, TOML, shell scripts and about 120 more), using light-theme variants on Paper. Other files get theme-tinted line icons for folders, Markdown, SVG, images, video, tables, archives, audio and text.
+  - **Resizable**: drag the sidebar's right edge to change its width, or double-click the edge to restore the default.
   - **Right Content Pane**: Standalone files use the entire pane width. Markdown uses a centered reading canvas with **variable character widths**:
     - **Narrow** (`80ch`) — `⌘1`
     - **Regular** (`100ch`) — `⌘2`
@@ -120,4 +122,4 @@ See [Corpus benchmarks](benchmarks/README.md) for Criterion timings, peak heap m
 
 ## License
 
-MIT License. Bundled **Nordwand Mono** font is licensed under the SIL Open Font License 1.1 (`assets/fonts/NordwandMono-OFL.txt`).
+MIT License. Bundled **Nordwand Mono** font is licensed under the SIL Open Font License 1.1 (`assets/fonts/NordwandMono-OFL.txt`). File-type icons in `assets/file-icons/vscode-icons/` are from vscode-icons and licensed under CC BY-SA 4.0 (`assets/file-icons/LICENSE.md`).
