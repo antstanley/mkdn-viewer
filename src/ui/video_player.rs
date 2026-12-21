@@ -142,7 +142,7 @@ pub fn render_video_card(
                             .text_size(px((sc.sm - 1.5).max(12.0)))
                             .text_color(pal.text_muted)
                             .child(
-                                "Inline hardware playback supports MP4, MOV, M4V, and HLS. Open externally to play this format.",
+                                "Inline hardware playback supports MP4, MOV, M4V, 3GP and HLS. Open externally to play this format.",
                             ),
                     ),
             )

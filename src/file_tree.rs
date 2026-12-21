@@ -60,10 +60,11 @@ fn classify_file(path: &Path) -> FileKind {
         }
         Some("csv" | "tsv") => FileKind::Table,
         Some("svg" | "svgz") => FileKind::Svg,
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tiff" | "tif") => {
-            FileKind::Image
-        }
-        Some("mp4" | "mov" | "m4v" | "webm" | "mkv" | "avi" | "ogv") => FileKind::Video,
+        Some(ext) if crate::native_image::is_image_extension(ext) => FileKind::Image,
+        Some(
+            "mp4" | "mov" | "m4v" | "qt" | "3gp" | "3g2" | "webm" | "mkv" | "avi" | "ogv" | "mpg"
+            | "mpeg" | "m2ts" | "mts" | "flv" | "wmv",
+        ) => FileKind::Video,
         _ => FileKind::Other,
     }
 }

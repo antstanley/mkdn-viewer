@@ -16,10 +16,15 @@ fn read(path: &Path, theme: ThemeMode, owner: std::sync::Weak<()>) -> anyhow::Re
     match kind {
         FileKind::Image => {
             let media = MediaPath::open(path, owner)?;
-            let size = image::image_dimensions(media.path())
-                .ok()
-                .filter(|&(w, h)| w > 0 && h > 0)
-                .map(|(w, h)| (w as f32, h as f32));
+            let size = if crate::native_image::needs_native_decoder(media.path()) {
+                let bytes = std::fs::read(media.path())?;
+                Some(crate::native_image::dimensions(&bytes)?)
+            } else {
+                image::image_dimensions(media.path())
+                    .ok()
+                    .filter(|&(w, h)| w > 0 && h > 0)
+                    .map(|(w, h)| (w as f32, h as f32))
+            };
             return Ok(Loaded::Image(media, size));
         }
         FileKind::Video => {

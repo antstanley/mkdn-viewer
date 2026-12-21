@@ -15,7 +15,7 @@ pub fn is_native_video_path(path: &Path) -> bool {
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase)
             .as_deref(),
-        Some("mp4" | "mov" | "m4v")
+        Some("mp4" | "mov" | "m4v" | "qt" | "3gp" | "3g2")
     )
 }
 
@@ -23,7 +23,7 @@ pub fn is_native_video_path(path: &Path) -> bool {
 pub fn is_native_video_src(src: &str) -> bool {
     matches!(
         extension_of_src(src).as_deref(),
-        Some("mp4" | "mov" | "m4v" | "m3u8")
+        Some("mp4" | "mov" | "m4v" | "qt" | "3gp" | "3g2" | "m3u8")
     )
 }
 
@@ -31,7 +31,7 @@ pub fn is_native_video_src(src: &str) -> bool {
 pub fn is_fallback_video_src(src: &str) -> bool {
     matches!(
         extension_of_src(src).as_deref(),
-        Some("webm" | "mkv" | "avi" | "ogv" | "flv" | "wmv")
+        Some("webm" | "mkv" | "avi" | "ogv" | "flv" | "wmv" | "mpg" | "mpeg" | "m2ts" | "mts")
     )
 }
 

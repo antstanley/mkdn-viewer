@@ -3,11 +3,60 @@ use gpui::{
     App, AppContext, Entity, ImageCache, ImageCacheError, ImageCacheItem, RenderImage, Resource,
     Window,
 };
-use std::{collections::VecDeque, sync::Arc};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc};
+
+type Loaded = Option<Result<Arc<RenderImage>, ImageCacheError>>;
+
+/// An image GPUI loads itself, or one macOS ImageIO decodes (HEIC, AVIF, RAW, …).
+enum Item {
+    Gpui(ImageCacheItem),
+    Native(Rc<RefCell<Loaded>>),
+}
+
+impl Item {
+    fn new(key: &Resource, window: &Window, cx: &mut App) -> Self {
+        let Resource::Path(path) = key else {
+            return Self::Gpui(ImageCacheItem::new(key, cx));
+        };
+        if !crate::native_image::needs_native_decoder(path) {
+            return Self::Gpui(ImageCacheItem::new(key, cx));
+        }
+        let slot = Rc::new(RefCell::new(None));
+        let path = path.clone();
+        let decode = cx.background_spawn(async move {
+            let bytes = std::fs::read(&*path).map_err(|e| ImageCacheError::Io(Arc::new(e)))?;
+            crate::native_image::decode(&bytes)
+                .map_err(|e| ImageCacheError::Other(Arc::new(e)))
+        });
+        let view = window.current_view();
+        let done = slot.clone();
+        cx.spawn(async move |cx| {
+            let result = decode.await;
+            *done.borrow_mut() = Some(result);
+            cx.update(|cx| cx.notify(view));
+        })
+        .detach();
+        Self::Native(slot)
+    }
+
+    fn get(&self) -> Loaded {
+        match self {
+            Self::Gpui(item) => item.get(),
+            Self::Native(slot) => slot.borrow().clone(),
+        }
+    }
+
+    fn use_image(&self, window: &Window) -> Loaded {
+        match self {
+            Self::Gpui(item) => item.use_image(window),
+            Self::Native(slot) => slot.borrow().clone(),
+        }
+    }
+}
 
 struct Entry {
     key: Resource,
-    item: ImageCacheItem,
+    item: Item,
     frame: u64,
     bytes: usize,
 }
@@ -52,7 +101,7 @@ impl ImageCache for Images {
             .and_then(|i| self.entries.remove(i))
             .unwrap_or_else(|| Entry {
                 key: key.clone(),
-                item: ImageCacheItem::new(key, cx),
+                item: Item::new(key, window, cx),
                 frame: self.frame,
                 bytes: 0,
             });

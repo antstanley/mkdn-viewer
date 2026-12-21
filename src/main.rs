@@ -6,6 +6,7 @@ mod frontmatter;
 mod highlight;
 mod markdown;
 mod mermaid;
+mod native_image;
 mod remote;
 mod svg_render;
 mod theme;

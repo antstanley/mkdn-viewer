@@ -127,11 +127,11 @@ unsafe fn cfstring_as_nsstring(cf: &'static CFString) -> &'static NSString {
 }
 
 /// Converts a CoreGraphics `CGImage` into a premultiplied BGRA GPUI `RenderImage`.
-fn cgimage_to_render_image(cg_img: &CGImage) -> Result<Arc<RenderImage>> {
+pub(crate) fn cgimage_to_render_image(cg_img: &CGImage) -> Result<Arc<RenderImage>> {
     let w = CGImage::width(Some(cg_img));
     let h = CGImage::height(Some(cg_img));
     if w == 0 || h == 0 {
-        return Err(anyhow!("empty video thumbnail frame"));
+        return Err(anyhow!("empty image"));
     }
 
     let bytes_per_row = w * 4;

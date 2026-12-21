@@ -39,17 +39,21 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
   - Drag across rendered Markdown, code blocks, Markdown tables and source views to select text, even across blocks. Double-click selects a word, triple-click a paragraph, table cell or line, and Shift-click extends the selection. Dragging past the top or bottom edge of a Markdown preview scrolls it.
   - `⌘C` copies the selection. Markdown table cells are separated by tabs and rows by new lines, so they paste cleanly into spreadsheets. `⌘A` selects the whole document and `Esc` clears the selection.
   - The toolbar **Copy** button copies the selection, or the whole file when nothing is selected.
+- **Images**
+  - Built-in decoding: PNG (and APNG), JPEG, GIF, WebP, BMP, ICO, TIFF, QOI, DDS, OpenEXR, Radiance HDR and Netpbm (`.pnm`, `.pbm`, `.pgm`, `.ppm`, `.pam`).
+  - Decoded by macOS ImageIO: HEIC/HEIF (iPhone photos), AVIF, JPEG XL, JPEG 2000, Photoshop `.psd`, `.icns`, TGA, PICT, SGI, KTX/ASTC/PVR textures, and camera RAW (`.dng`, `.cr2`, `.cr3`, `.nef`, `.arw`, `.orf`, `.raf`, `.rw2` and more). Photos are shown upright using their EXIF orientation, and images larger than 8192 px on the long edge are downsampled.
+  - All of these work as standalone files and in Markdown `![alt](photo.heic)` links and Obsidian `![[photo.heic]]` embeds.
 - **Full SVG Vector Rendering**
-  - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation and interactive zoom & pan for standalone `.svg` files.
-  - Standalone `.svg` and image files fill the content pane and open fitted to it, never enlarged beyond 100%. Choose a preset zoom (`25%`, `50%`, `100%`, `200%`) or use `−` / `+`, **Fit**, `⌘+` / `⌘−` (step through `10%–400%`), `⌘0` (actual size) and `⌘9` (fit). Scroll or drag to pan. Pinch or `⌘+Scroll` to zoom at the cursor, and double-click to toggle **100% ↔ Fit**. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.
+  - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation and interactive zoom & pan for standalone `.svg` files. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.
+  - Standalone `.svg` and image files fill the content pane and open fitted to it, never enlarged beyond 100%. Choose a preset zoom (`25%`, `50%`, `100%`, `200%`) or use `−` / `+`, **Fit**, `⌘+` / `⌘−` (step through `10%–400%`), `⌘0` (actual size) and `⌘9` (fit). Scroll or drag to pan. Pinch or `⌘+Scroll` to zoom at the cursor, and double-click to toggle **100% ↔ Fit**.
 - **Raw Markdown View Toggle (`⌘E`)**
   - Instantly switch between **Preview** and syntax-highlighted **Raw** Markdown source (with line numbers and one-click **Copy**) from the toolbar or with `⌘E`.
 - **Remote HTTPS Assets**
   - Native macOS `NSURLSession` HTTP client integrated into GPUI for async loading of remote `https://` PNG, JPEG, WebP, GIF, and SVG images (including badges and `<img src="https://...">`), plus direct `AVPlayer` HTTPS video streaming for `<video src="https://...">` and remote poster thumbnails.
 - **Native Hardware-Accelerated Inline Video (Apple Silicon)**
   - Zero-copy **AVFoundation + VideoToolbox** playback straight into GPUI's Metal NV12 surface (`gpui::surface`) with **zero external FFmpeg/WebView dependencies**.
-  - Works for HTML `<video>` / `<source>` tags, Markdown `![caption](clip.mp4)` links, Obsidian `![[demo.mov]]` embeds, and standalone `.mp4` / `.mov` / `.m4v` files in the sidebar.
-  - Features auto-generated first-frame thumbnails, play/pause, click-and-drag frame-accurate scrub bar, live timestamps, mute, loop, and clean fallback media cards for WebM/MKV containers and YouTube/Vimeo/Loom `<iframe>` embeds.
+  - Works for HTML `<video>` / `<source>` tags, Markdown `![caption](clip.mp4)` links, Obsidian `![[demo.mov]]` embeds, and standalone `.mp4` / `.mov` / `.m4v` / `.qt` / `.3gp` / `.3g2` files in the sidebar.
+  - Features auto-generated first-frame thumbnails, play/pause, click-and-drag frame-accurate scrub bar, live timestamps, mute, loop, and clean fallback media cards (with an **Open in Player** button) for WebM, MKV, AVI, OGV, MPEG, M2TS, FLV and WMV, which AVFoundation can't play inline and YouTube/Vimeo/Loom `<iframe>` embeds.
 - **macOS Native & CLI Ready**
   - Launch directly from the terminal (`mkdn-viewer README.md`, `mkdn-viewer ./docs`), drag-and-drop files onto the window, or bundle as `MkdnViewer.app` and associate as macOS's default Markdown viewer for Finder double-clicks and "Open With".
 
