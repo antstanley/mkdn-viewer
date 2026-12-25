@@ -246,3 +246,30 @@ fn shrinking_does_not_leave_a_stale_width() {
     page.update(view(400.0)).unwrap();
     assert_eq!(page.size().0, 400.0);
 }
+
+#[test]
+fn decodes_legacy_encodings() {
+    assert_eq!(decode("\u{feff}café".into()), "café");
+    assert_eq!(decode(b"caf\xe9 \x80".to_vec()), "café €");
+    let mut greek = b"<meta http-equiv=x content='text/html; charset=iso-8859-7'>".to_vec();
+    greek.push(0xe1);
+    assert!(decode(greek).ends_with('α'));
+}
+
+/// `cargo test --config profile.dev.opt-level=2 time_big_pages -- --ignored --nocapture`
+#[test]
+#[ignore = "manual tool"]
+fn time_big_pages() {
+    warm_up();
+    let para = "<p>Some <b>bold</b> text with a <a href=x>link</a> and more words to wrap.</p>\n";
+    let row = "<tr><td>one</td><td>two words</td><td><code>three</code></td></tr>\n";
+    for mib in [1, 2, 3] {
+        for (name, part) in [("paragraphs", para), ("table", row)] {
+            let source = part.repeat(mib * 1024 * 1024 / part.len() - 10);
+            let source = if name == "table" { format!("<table>{source}") } else { source };
+            let start = std::time::Instant::now();
+            let page = Page::new(&source, None, None, true, view(1000.0), &Loader::offline());
+            println!("{name} {mib} MiB: {:?} ok={}", start.elapsed(), page.is_ok());
+        }
+    }
+}

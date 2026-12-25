@@ -87,6 +87,12 @@ pub enum ActiveDocument {
         rendered_dark: Option<Result<Arc<RenderedSvg>, String>>,
         show_source: bool,
     },
+    Html {
+        path: PathBuf,
+        raw: String,
+        /// Built when the preview is first shown.
+        page: Option<Result<std::rc::Rc<html::HtmlPage>, String>>,
+    },
     Image {
         path: MediaPath,
         /// Natural pixel size, when the header could be read.
@@ -968,8 +974,16 @@ impl ViewerView {
         cx.notify();
     }
 
+    /// Whether the document has separate Preview and Raw views.
+    pub fn has_raw_view(&self) -> bool {
+        matches!(
+            self.document,
+            ActiveDocument::Markdown { .. } | ActiveDocument::Html { .. }
+        )
+    }
+
     fn on_toggle_raw_view(&mut self, _: &ToggleRawView, _: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.document, ActiveDocument::Markdown { .. }) {
+        if self.has_raw_view() {
             self.show_raw = !self.show_raw;
             cx.notify();
         } else if let ActiveDocument::Svg { show_source, .. } = &mut self.document {
@@ -1113,17 +1127,25 @@ impl ViewerView {
             self.selection.dragging = false;
             return;
         }
-        // Scroll the Markdown preview when dragging past its top or bottom edge.
+        // Scroll the preview when dragging past its top or bottom edge.
         let pane = self.selection.viewport.get();
-        if matches!(self.document, ActiveDocument::Markdown { .. })
-            && !self.show_raw
-            && f32::from(pane.size.height) > 0.0
-        {
+        if self.has_raw_view() && !self.show_raw && f32::from(pane.size.height) > 0.0 {
             let y = event.position.y;
-            if y < pane.top() {
-                self.markdown_list.scroll_by(y - pane.top());
-            } else if y > pane.bottom() {
-                self.markdown_list.scroll_by(y - pane.bottom());
+            let past = if y < pane.top() {
+                y - pane.top()
+            } else {
+                (y - pane.bottom()).max(px(0.0))
+            };
+            if past != px(0.0) {
+                if matches!(self.document, ActiveDocument::Html { .. }) {
+                    let mut offset = self.content_scroll.offset();
+                    let end = -self.content_scroll.max_offset().y;
+                    offset.y = (offset.y - past).clamp(end, px(0.0));
+                    self.content_scroll.set_offset(offset);
+                    cx.notify();
+                } else {
+                    self.markdown_list.scroll_by(past);
+                }
             }
         }
         if let Some(pos) = self.selection.hit(event.position, false)
@@ -1144,7 +1166,15 @@ impl ViewerView {
                 })
         };
         match &self.document {
-            ActiveDocument::Markdown { raw, .. } if self.show_raw => source(raw),
+            ActiveDocument::Markdown { raw, .. } | ActiveDocument::Html { raw, .. }
+                if self.show_raw =>
+            {
+                source(raw)
+            }
+            // The whole page is one row, and always rendered.
+            ActiveDocument::Html { .. } => {
+                self.selection.text(1, selection::Sep::Block, |_| None)
+            }
             ActiveDocument::Markdown { parsed, rows, .. } => {
                 let offset = usize::from(parsed.frontmatter.is_some());
                 let count = rows.len() + offset + 1;
@@ -1180,9 +1210,9 @@ impl ViewerView {
     /// The whole document's text, copied by the toolbar button when nothing is selected.
     fn document_text(&self) -> Option<String> {
         match &self.document {
-            ActiveDocument::Markdown { raw, .. } | ActiveDocument::Svg { raw, .. } => {
-                Some(raw.clone())
-            }
+            ActiveDocument::Markdown { raw, .. }
+            | ActiveDocument::Svg { raw, .. }
+            | ActiveDocument::Html { raw, .. } => Some(raw.clone()),
             ActiveDocument::PlainText { raw, .. } => Some(raw.to_string()),
             _ => None,
         }
@@ -1193,6 +1223,7 @@ impl ViewerView {
             self.document,
             ActiveDocument::Markdown { .. }
                 | ActiveDocument::Svg { .. }
+                | ActiveDocument::Html { .. }
                 | ActiveDocument::PlainText { .. }
                 | ActiveDocument::Table(_)
         )
@@ -1233,6 +1264,7 @@ impl ViewerView {
             ActiveDocument::Table(t) => t.select_all(),
             ActiveDocument::Markdown { .. }
             | ActiveDocument::PlainText { .. }
+            | ActiveDocument::Html { .. }
             | ActiveDocument::Svg {
                 show_source: true, ..
             } => self.selection.select_all(),
@@ -1288,6 +1320,9 @@ impl Render for ViewerView {
         let available_pane_px = (f32::from(window.viewport_size().width)
             - if self.sidebar_open { self.sidebar_width } else { 0.0 })
             .max(320.0);
+
+        let pane = html::pane_size(window, self.sidebar_open.then_some(self.sidebar_width));
+        self.ensure_html_page(pane, window.scale_factor(), cx);
 
         self.images.update(cx, |images, _| images.begin_frame());
         self.render_cache.html.begin_frame();

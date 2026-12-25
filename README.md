@@ -1,6 +1,6 @@
 # mkdn-viewer
 
-A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built with **Rust** and **[GPUI](https://gpui.rs/)**, optimized for **Apple Silicon (ARM64 / `aarch64-apple-darwin`)**.
+A fast, GPU-accelerated native macOS Markdown, HTML, Mermaid, and SVG viewer built with **Rust** and **[GPUI](https://gpui.rs/)**, optimized for **Apple Silicon (ARM64 / `aarch64-apple-darwin`)**.
 
 ## Highlights
 
@@ -47,6 +47,7 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
   - All of these work as standalone files and in Markdown `![alt](photo.heic)` links and Obsidian `![[photo.heic]]` embeds.
 - **HTML and CSS**
   - HTML blocks in Markdown are laid out by the [Blitz](https://github.com/DioxusLabs/blitz) engine: tables with `rowspan` / `colspan`, alignment and nested content, definition lists, figures, badges and inline styles, in Paper or Blackboard colours. Blocks wider than the page scroll sideways.
+  - `.html` and `.htm` files open as pages with their own stylesheets, images and fonts, and follow the theme through `prefers-color-scheme`. Switch between **Preview** and highlighted **Raw** source from the toolbar or with `⌘E`, and use `⌘+` / `⌘−` to zoom.
   - HTML and CSS only. Scripts never run and `<iframe>` pages are not loaded.
 - **Full SVG Vector Rendering**
   - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation and interactive zoom & pan for standalone `.svg` files. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.
@@ -65,7 +66,7 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
 ## CLI Usage
 
 ```bash
-# Open a specific Markdown or SVG file (sidebar loads its parent folder)
+# Open a specific Markdown, HTML or SVG file (sidebar loads its parent folder)
 mkdn-viewer path/to/README.md
 
 # Open a folder (auto-selects README.md or first Markdown file)
@@ -99,7 +100,7 @@ You can also associate it via Finder: right-click any `.md` file → **Get Info*
 | Shortcut | Action |
 | :--- | :--- |
 | `⌘B` or `⌘\` | Toggle file tree sidebar |
-| `⌘E` | Toggle Preview ↔ Raw Markdown (or SVG Vector ↔ XML) |
+| `⌘E` | Toggle Preview ↔ Raw Markdown or HTML (or SVG Vector ↔ XML) |
 | `⌘1` / `⌘2` / `⌘3` / `⌘4` | Switch width: Narrow (`80ch`) / Regular (`100ch`) / Wide (`120ch`) / Full |
 | `⌘⇧T` | Toggle Paper · HB2 (Light) ↔ Blackboard · Chalk (Dark) |
 | `⌘O` | Open file or folder |

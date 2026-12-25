@@ -28,6 +28,7 @@ pub fn render_toolbar(
             Some(format!("{} words · {} min", parsed.word_count, mins))
         }
         ActiveDocument::Svg { .. } => Some("SVG Vector".to_string()),
+        ActiveDocument::Html { .. } => Some("HTML".to_string()),
         ActiveDocument::Image { .. } => Some("Image".to_string()),
         ActiveDocument::Video { .. } => Some("Video".to_string()),
         _ => None,
@@ -36,7 +37,7 @@ pub fn render_toolbar(
     let sidebar_open = view.sidebar_open;
     let active_width = view.content_width;
     let theme_mode = view.theme_mode;
-    let is_markdown = matches!(view.document, ActiveDocument::Markdown { .. });
+    let has_raw_view = view.has_raw_view();
     let show_raw = view.show_raw;
     let can_copy = view.can_copy();
     let has_selection = view.has_selection();
@@ -135,8 +136,8 @@ pub fn render_toolbar(
                 .flex_row()
                 .items_center()
                 .gap_2()
-                // Rendered | Raw Markdown toggle pill (⌘E)
-                .when(is_markdown, |el| {
+                // Rendered | Raw toggle pill (⌘E)
+                .when(has_raw_view, |el| {
                     el.child(
                         div()
                             .flex()

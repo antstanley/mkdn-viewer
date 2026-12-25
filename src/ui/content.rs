@@ -11,6 +11,7 @@ use crate::ui::diagram::{
     STANDALONE_IMAGE, STANDALONE_SVG, ViewportContent, render_zoom_controls,
     render_zoom_viewport, resolve_effective_viewport,
 };
+use crate::ui::html::render_html_page;
 use crate::ui::selection;
 use crate::ui::video_player::{VideoBlockOptions, render_video_card};
 use crate::ui::{ActiveDocument, ViewerView};
@@ -51,8 +52,39 @@ pub fn render_content_pane(
     let mut scroll_children: Vec<gpui::AnyElement> = Vec::new();
     match &view.document {
         ActiveDocument::Table(table) => return table.render(pal, available_pane_px, cx),
-        ActiveDocument::Markdown { raw, .. } => {
+        ActiveDocument::Html { page, .. } if !view.show_raw => {
+            let body = match page {
+                Some(Ok(page)) if !page.failed() => {
+                    return selectable_pane(div(), view, cx)
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .bg(pal.canvas_bg)
+                        .child(render_html_page(page, view, pal, cx))
+                        .into_any_element();
+                }
+                Some(Err(err)) => err.as_str(),
+                Some(Ok(_)) => "The HTML engine could not render this page.",
+                None => "Loading…",
+            };
+            return div()
+                .flex_1()
+                .h_full()
+                .bg(pal.canvas_bg)
+                .p_4()
+                .text_color(pal.text_muted)
+                .child(body.to_string())
+                .when(page.is_some(), |el| {
+                    el.child(" Press ⌘E to see its source.")
+                })
+                .into_any_element();
+        }
+        ActiveDocument::Markdown { raw, .. } | ActiveDocument::Html { raw, .. } => {
             if view.show_raw {
+                let language = match view.document {
+                    ActiveDocument::Html { .. } => "html",
+                    _ => "markdown",
+                };
                 return selectable_pane(div(), view, cx)
                     .flex()
                     .flex_col()
@@ -67,7 +99,7 @@ pub fn render_content_pane(
                     .child(
                         render_code_view(
                             "raw-markdown-source",
-                            Some("markdown"),
+                            Some(language),
                             raw,
                             pal,
                             scale,

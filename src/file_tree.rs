@@ -7,6 +7,7 @@ pub enum FileKind {
     Directory,
     Markdown,
     Svg,
+    Html,
     Image,
     Video,
     Table,
@@ -60,6 +61,7 @@ fn classify_file(path: &Path) -> FileKind {
         }
         Some("csv" | "tsv") => FileKind::Table,
         Some("svg" | "svgz") => FileKind::Svg,
+        Some("html" | "htm" | "xhtml") => FileKind::Html,
         Some(ext) if crate::native_image::is_image_extension(ext) => FileKind::Image,
         Some(
             "mp4" | "mov" | "m4v" | "qt" | "3gp" | "3g2" | "webm" | "mkv" | "avi" | "ogv" | "mpg"
@@ -175,6 +177,10 @@ impl FileTree {
             if node.kind == FileKind::Svg {
                 return Some(node.path.clone());
             }
+        }
+        let index = self.root.join("index.html");
+        if index.is_file() {
+            return Some(index);
         }
         // Recursive search up to depth 3
         find_first_markdown_recursive(&self.root, 0, 3)
@@ -345,7 +351,7 @@ fn read_dir_children(
             FileKind::Svg => 2,
             FileKind::Video => 3,
             FileKind::Image => 4,
-            FileKind::Table | FileKind::Other => 5,
+            FileKind::Html | FileKind::Table | FileKind::Other => 5,
         };
         (rank, row.name.to_ascii_lowercase())
     });

@@ -5,6 +5,7 @@ use std::io::Read;
 enum Loaded {
     Markdown(String, ParsedDocument, HashMap<String, usize>),
     Svg(String, Result<Arc<RenderedSvg>, String>),
+    Html(String),
     Table(crate::table_data::Data),
     Image(MediaPath, Option<(f32, f32)>),
     Video(MediaPath),
@@ -42,6 +43,12 @@ fn read(path: &Path, theme: ThemeMode, owner: std::sync::Weak<()>) -> anyhow::Re
     };
     if kind == FileKind::Table {
         return Ok(Loaded::Table(crate::table_data::Data::open(path, reader)?));
+    }
+    if kind == FileKind::Html {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        crate::html::warm_up();
+        return Ok(Loaded::Html(crate::html::decode(bytes)));
     }
     let mut raw = String::new();
     reader.read_to_string(&mut raw)?;
@@ -152,6 +159,11 @@ impl ViewerView {
                             show_source: false,
                         }
                     }
+                    Ok(Loaded::Html(raw)) => ActiveDocument::Html {
+                        path,
+                        raw,
+                        page: Default::default(),
+                    },
                     Ok(Loaded::Markdown(raw, parsed, heading_indices)) => {
                         for (idx, block) in parsed.blocks.iter().enumerate() {
                             if let crate::markdown::Block::Video {
@@ -192,7 +204,10 @@ impl ViewerView {
                     }
                 }
                 v.ensure_svg_rendered_for_theme();
-                if let Some(anchor) = v.pending_anchor.take() {
+                // An HTML page has to be laid out first.
+                if !matches!(v.document, ActiveDocument::Html { .. })
+                    && let Some(anchor) = v.pending_anchor.take()
+                {
                     v.jump_to_heading(&anchor);
                 }
                 cx.notify();
@@ -200,7 +215,36 @@ impl ViewerView {
         }));
     }
 
+    /// Builds the page of an HTML document the first time it is shown.
+    pub(super) fn ensure_html_page(&mut self, pane: gpui::Size<Pixels>, scale: f32, cx: &App) {
+        let loader = self.render_cache.html.loader(cx);
+        let view = html::standalone_view(pane, scale, self.font_size, self.theme_mode);
+        let ActiveDocument::Html { path, raw, page } = &mut self.document else {
+            return;
+        };
+        if page.is_none() && !self.show_raw {
+            *page = Some(
+                crate::html::Page::new(raw, Some(path), None, true, view, &loader)
+                    .map(html::HtmlPage::new),
+            );
+            if let Some(anchor) = self.pending_anchor.take() {
+                self.jump_to_heading(&anchor);
+            }
+        }
+    }
+
     pub(super) fn jump_to_heading(&self, anchor: &str) {
+        if let ActiveDocument::Html {
+            page: Some(Ok(page)),
+            ..
+        } = &self.document
+        {
+            let top = matches!(anchor, "" | "top").then_some(0.0);
+            if let Some(y) = page.anchor_y(anchor).or(top) {
+                self.content_scroll.set_offset(point(px(0.0), px(-y)));
+            }
+            return;
+        }
         let slug = crate::markdown::obsidian::slugify_heading(anchor);
         if let ActiveDocument::Markdown {
             heading_indices,

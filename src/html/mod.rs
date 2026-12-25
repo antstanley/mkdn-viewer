@@ -27,8 +27,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
-/// Sources above this size are shown as text instead of being laid out.
-pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+/// Larger sources are not laid out. Layout blocks the window, for up to about two seconds at
+/// this size.
+pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 /// Style, layout and painting recurse over the tree, so its depth is limited and they get a
 /// stack that fits the deepest page allowed.
 const MAX_DEPTH: usize = 256;
@@ -64,6 +65,29 @@ static FONTS: LazyLock<FontContext> = LazyLock::new(|| {
 /// Loads the shared font list. Call from a background thread before the first page.
 pub fn warm_up() {
     LazyLock::force(&FONTS);
+}
+
+/// Decodes an HTML file the way browsers do: UTF-8, or else the declared encoding.
+pub fn decode(bytes: Vec<u8>) -> String {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(mut text) => {
+            if text.starts_with('\u{feff}') {
+                text.remove(0);
+            }
+            return text;
+        }
+        Err(err) => err.into_bytes(),
+    };
+    static CHARSET: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        regex::bytes::Regex::new(r#"(?i-u)<meta[^>]+charset\s*=\s*["']?([a-z0-9_:.-]+)"#).unwrap()
+    });
+    let head = &bytes[..bytes.len().min(4096)];
+    let encoding = CHARSET
+        .captures(head)
+        .and_then(|c| encoding_rs::Encoding::for_label(&c[1]))
+        .unwrap_or(encoding_rs::WINDOWS_1252);
+    // A byte order mark overrides the declaration.
+    encoding.decode(&bytes).0.into_owned()
 }
 
 /// The area a page is laid out for, in logical pixels.

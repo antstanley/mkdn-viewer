@@ -77,7 +77,7 @@ pub enum RowIcon {
 /// The icon for a file-tree row: a language icon for source files the viewer
 /// highlights, otherwise a tinted line icon.
 pub fn row_icon(path: &Path, kind: FileKind, expanded: bool, pal: &ThemePalette) -> RowIcon {
-    if kind == FileKind::Other
+    if matches!(kind, FileKind::Other | FileKind::Html)
         && let Some(ext) = crate::file_input::extension(path)
         && let Some(image) = super::language_icons::language_icon(
             ext,
@@ -99,7 +99,7 @@ pub fn icon_for(path: &Path, kind: FileKind, expanded: bool, pal: &ThemePalette)
         FileKind::Image => (IMAGE, pal.callout_tip.title),
         FileKind::Video => (VIDEO, pal.callout_danger.title),
         FileKind::Table => (TABLE, pal.callout_note.title),
-        FileKind::Other => other_icon(path, pal),
+        FileKind::Html | FileKind::Other => other_icon(path, pal),
     }
 }
 

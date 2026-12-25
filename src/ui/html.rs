@@ -5,7 +5,7 @@ use gpui::{
     DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, RenderImage, Rgba, ScrollEvent, Style, WeakEntity,
-    Window, fill, point, px, relative, size,
+    Window, div, fill, point, prelude::*, px, relative, size,
 };
 use blitz_dom::UserAgentStylesheet;
 use image::{Frame, RgbaImage};
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::selection::{self, HtmlSegments};
 use crate::html::{Action, Loader, Page, Rect, View};
-use crate::markdown::inline::classify_link_target;
+use crate::markdown::inline::{LinkTarget, classify_link_target};
 use crate::theme::{ThemeMode, ThemePalette, TypeScale};
 use crate::ui::ViewerView;
 
@@ -321,12 +321,103 @@ pub fn render_html_block(
     Some(HtmlElement::new(&page, cache, 1.0, None, pal, cx).into_any_element())
 }
 
+const TOOLBAR_H: f32 = 42.0;
+
+/// Size of the area beside the sidebar and below the toolbar.
+pub fn pane_size(window: &Window, sidebar: Option<f32>) -> gpui::Size<Pixels> {
+    let window = window.viewport_size();
+    size(
+        (window.width - px(sidebar.unwrap_or(0.0))).max(px(1.0)),
+        (window.height - px(TOOLBAR_H)).max(px(1.0)),
+    )
+}
+
+/// Text zoom also magnifies standalone pages.
+fn standalone_zoom(font_size: f32) -> f32 {
+    font_size / 17.0
+}
+
+pub fn standalone_view(
+    pane: gpui::Size<Pixels>,
+    scale: f32,
+    font_size: f32,
+    mode: ThemeMode,
+) -> View {
+    View {
+        width: pane.width.into(),
+        height: pane.height.into(),
+        scale,
+        zoom: standalone_zoom(font_size),
+        dark: mode == ThemeMode::Dark,
+    }
+}
+
+/// Renders an HTML file, filling the content pane.
+pub fn render_html_page(
+    page: &Rc<HtmlPage>,
+    viewer: &ViewerView,
+    pal: &ThemePalette,
+    cx: &mut Context<ViewerView>,
+) -> AnyElement {
+    let element = selection::row(0, || {
+        let zoom = standalone_zoom(viewer.font_size);
+        let sidebar = viewer.sidebar_open.then_some(viewer.sidebar_width);
+        HtmlElement::new(page, &viewer.render_cache.html, zoom, Some(sidebar), pal, cx)
+    });
+    div()
+        .id("html-page")
+        .flex()
+        .flex_col()
+        .items_start()
+        .size_full()
+        .overflow_scroll()
+        .track_scroll(&viewer.content_scroll)
+        .child(element)
+        .into_any_element()
+}
+
+/// Where a link in an HTML page leads. Scripts and unknown schemes lead nowhere.
+fn link_target(href: &str) -> Option<LinkTarget> {
+    let href = href.trim();
+    if let Some(rest) = href.strip_prefix("//") {
+        return Some(LinkTarget::External(format!("https://{rest}")));
+    }
+    let scheme = href
+        .split_once(':')
+        .map(|(scheme, _)| scheme)
+        .filter(|s| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)));
+    match scheme.map(str::to_ascii_lowercase).as_deref() {
+        Some("http" | "https" | "mailto" | "tel" | "obsidian") => {
+            Some(LinkTarget::External(href.to_string()))
+        }
+        Some("file") => {
+            let url = url::Url::parse(href).ok()?;
+            let fragment = url.fragment().map(|f| format!("#{f}")).unwrap_or_default();
+            Some(LinkTarget::LocalFile(format!("{}{fragment}", url.path())))
+        }
+        Some(_) => None,
+        None => Some(match classify_link_target(href) {
+            LinkTarget::LocalFile(path) => {
+                // Local files have no query string.
+                let (file, fragment) = path.split_once('#').unwrap_or((&path, ""));
+                let file = file.split('?').next().unwrap_or(file);
+                match (file, fragment) {
+                    ("", anchor) => LinkTarget::HeadingAnchor(anchor.to_string()),
+                    (file, "") => LinkTarget::LocalFile(file.to_string()),
+                    (file, anchor) => LinkTarget::LocalFile(format!("{file}#{anchor}")),
+                }
+            }
+            target => target,
+        }),
+    }
+}
+
 pub struct HtmlElement {
     page: Rc<HtmlPage>,
     cache: Rc<HtmlCache>,
     zoom: f32,
-    /// Size of the pane a standalone page fills.
-    pane: Option<gpui::Size<Pixels>>,
+    /// For a standalone page, which fills its pane, the width of the sidebar beside it.
+    standalone: Option<Option<f32>>,
     dark: bool,
     scrollbar_color: Hsla,
     text: Option<HtmlSegments>,
@@ -338,7 +429,7 @@ impl HtmlElement {
         page: &Rc<HtmlPage>,
         cache: &Rc<HtmlCache>,
         zoom: f32,
-        pane: Option<gpui::Size<Pixels>>,
+        standalone: Option<Option<f32>>,
         pal: &ThemePalette,
         cx: &mut Context<ViewerView>,
     ) -> Self {
@@ -351,7 +442,7 @@ impl HtmlElement {
             page: page.clone(),
             cache: cache.clone(),
             zoom,
-            pane,
+            standalone,
             dark: pal.mode == ThemeMode::Dark,
             scrollbar_color: pal.border_strong,
             text,
@@ -359,10 +450,14 @@ impl HtmlElement {
         }
     }
 
+    fn pane(&self, window: &Window) -> Option<gpui::Size<Pixels>> {
+        self.standalone.map(|sidebar| pane_size(window, sidebar))
+    }
+
     fn view(&self, width: Pixels, window: &Window) -> View {
         View {
             width: f32::max(width.into(), 1.0),
-            height: self.pane.map_or(800.0, |p| p.height.into()),
+            height: self.pane(window).map_or(800.0, |p| p.height.into()),
             scale: window.scale_factor(),
             zoom: self.zoom,
             dark: self.dark,
@@ -379,7 +474,7 @@ impl HtmlElement {
             .map_or(bounds.size.width, |p| px(p.size().0));
         let mut content = bounds;
         content.size.width = content.size.width.max(width);
-        if self.pane.is_some() || !overflows(width, bounds.size.width) {
+        if self.standalone.is_some() || !overflows(width, bounds.size.width) {
             return Placement {
                 content,
                 visible: bounds,
@@ -472,7 +567,7 @@ impl Element for HtmlElement {
     ) -> (LayoutId, ()) {
         self.cache.scale.set(Some(window.scale_factor()));
         let page = self.page.clone();
-        let pane = self.pane;
+        let pane = self.pane(window);
         let base = self.view(px(0.0), window);
         let mut style = Style {
             flex_shrink: 0.0,
@@ -513,7 +608,7 @@ impl Element for HtmlElement {
         _: &mut App,
     ) -> Hitboxes {
         // Measuring may have left the page laid out for another width.
-        let column = self.pane.map_or(bounds.size.width, |p| p.width);
+        let column = self.pane(window).map_or(bounds.size.width, |p| p.width);
         let view = self.view(column, window);
         if self.page.with(|p| p.update(view)).is_none() {
             window.request_animation_frame();
@@ -676,7 +771,9 @@ impl Element for HtmlElement {
                 }
                 match pressed {
                     Action::Link(href) => {
-                        view.navigate_link(classify_link_target(&href), window, cx)
+                        if let Some(target) = link_target(&href) {
+                            view.navigate_link(target, window, cx);
+                        }
                     }
                     Action::Toggle(details) => {
                         page.with(|p| p.toggle(details));

@@ -181,3 +181,48 @@ fn html_tables_render_and_scroll_sideways() {
     ui.shot("wide-table-scrolled");
     assert!(before != ui.image(), "the table did not scroll");
 }
+
+const PAGE: &str = "<!doctype html><title>T</title><style>body{margin:0;background:#0000ff}\
+    .red{height:100px;background:#ff0000}.tall{height:3000px}\
+    @media (prefers-color-scheme: dark){body{background:#00ff00}}</style>\
+    <div class=red></div><div class=tall></div><h2 id=end>End</h2>";
+
+#[test]
+fn html_files_open_as_pages_with_a_raw_view() {
+    let mut ui = Harness::new(&[("page.html", PAGE)]);
+    // Two device pixels per logical pixel, below the 42 px toolbar.
+    let at = |ui: &mut Harness, x: u32, y: u32| ui.image().get_pixel(x * 2, y * 2).0;
+    ui.shot("page");
+    assert_eq!(at(&mut ui, 5, 50), [255, 0, 0, 255]);
+    assert_eq!(at(&mut ui, 990, 790), [0, 0, 255, 255]);
+
+    ui.scroll(500., 400., 0., -200.);
+    assert_eq!(at(&mut ui, 5, 50), [0, 0, 255, 255]);
+
+    ui.with(|v, window, cx| v.on_toggle_theme(&ToggleTheme, window, cx));
+    ui.settle();
+    assert_eq!(at(&mut ui, 5, 50), [0, 255, 0, 255]);
+
+    ui.with(|v, window, cx| v.on_toggle_raw_view(&ToggleRawView, window, cx));
+    ui.settle();
+    ui.shot("page-raw");
+    assert!(at(&mut ui, 5, 50) != [0, 255, 0, 255]);
+    ui.with(|v, window, cx| {
+        v.on_select_all(&SelectAllText, window, cx);
+    });
+    ui.settle();
+    assert_eq!(ui.with(|v, _, _| v.selected_text()).as_deref(), Some(PAGE));
+}
+
+#[test]
+fn text_zoom_magnifies_pages() {
+    let mut ui = Harness::new(&[("page.html", PAGE)]);
+    let red_rows = |ui: &mut Harness| {
+        let image = ui.image();
+        image.rows().filter(|r| r.clone().nth(10).unwrap().0 == [255, 0, 0, 255]).count()
+    };
+    assert_eq!(red_rows(&mut ui), 200);
+    ui.with(|v, _, _| v.font_size = 25.5);
+    ui.settle();
+    assert_eq!(red_rows(&mut ui), 300);
+}

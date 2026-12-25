@@ -4161,6 +4161,7 @@ dependencies = [
  "clap",
  "csv",
  "data-url",
+ "encoding_rs",
  "flate2",
  "futures",
  "gpui",
