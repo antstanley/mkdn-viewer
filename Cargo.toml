@@ -15,22 +15,34 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0"
+# HTML/CSS engine (no scripting). Pre-release, so pinned exactly.
+anyrender = "0.16"
+anyrender_vello_cpu = "0.20"
+blitz-dom = { version = "=0.3.0-beta.8", default-features = false, features = ["svg", "woff", "system-fonts", "floats", "text-transform-icu"] }
+blitz-html = { version = "=0.3.0-beta.8", default-features = false }
+blitz-paint = { version = "=0.3.0-beta.8", default-features = false, features = ["svg"] }
+blitz-traits = { version = "=0.3.0-beta.8", default-features = false }
 clap = { version = "4.6", features = ["derive"] }
 csv = "1.4"
+data-url = "0.3"
 flate2 = { version = "1", features = ["zlib-rs"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 merman = { version = "0.12.3", default-features = false, features = ["all-diagrams", "svg", "layout-dagre", "layout-elk", "layout-cytoscape", "math"] }
 notify = "9.0.0"
+parley = "0.14"
+peniko = "0.6"
 percent-encoding = "2"
-pulldown-cmark = { version = "0.13.6", default-features = false }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 regex = "1.11"
 resvg = "0.51.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml_ng = "0.10.0"
 smallvec = "1.15"
+stacker = "0.1"
 syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
 tempfile = "3"
 toml = "1.2"
@@ -48,12 +60,18 @@ objc2-core-video = { version = "0.3.2", features = ["CVBuffer", "CVPixelBuffer"]
 objc2-core-media = { version = "0.3.2", features = ["CMTime", "CMTimeRange"] }
 objc2-av-foundation = { version = "0.3.2", features = ["AVAsset", "AVAssetImageGenerator", "AVAssetTrack", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media", "objc2-core-video"] }
 
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders", "test-support"] }
+gpui_platform_apple = { version = "0.3.0", features = ["font-kit"] }
+
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
+# Unwinding lets a crash in the HTML engine fall back to plain text (src/html/mod.rs).
+panic = "unwind"
 
 [profile.dev.package."*"]
 opt-level = 2

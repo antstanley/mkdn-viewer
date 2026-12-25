@@ -26,6 +26,13 @@ const INLINE_OPTICAL_UPEM: u16 = 1075;
 /// Registers bundled SIL OFL Nordwand Mono TTF faces (`"Nordwand Mono"` for code blocks) plus an
 /// optically x-height-matched `"Nordwand Code"` variant for inline code spans alongside SF Pro.
 pub fn load_bundled_fonts(cx: &App) {
+    if let Err(err) = cx.text_system().add_fonts(bundled()) {
+        eprintln!("Warning: failed to load bundled Nordwand Mono fonts: {err:#}");
+    }
+}
+
+/// Font files for `"Nordwand Mono"` and `"Nordwand Code"`.
+pub fn bundled() -> Vec<Cow<'static, [u8]>> {
     let mut fonts: Vec<Cow<'static, [u8]>> = ALL_BUNDLED_FONTS
         .iter()
         .map(|bytes| Cow::Borrowed(*bytes))
@@ -36,10 +43,7 @@ pub fn load_bundled_fonts(cx: &App) {
             fonts.push(Cow::Owned(scaled));
         }
     }
-
-    if let Err(err) = cx.text_system().add_fonts(fonts) {
-        eprintln!("Warning: failed to load bundled Nordwand Mono fonts: {err:#}");
-    }
+    fonts
 }
 
 /// Derives an in-memory TrueType copy of Nordwand Mono renamed to `"Nordwand Code"` (same byte

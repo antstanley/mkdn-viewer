@@ -68,6 +68,29 @@ $$
 - [x] Full Mermaid and SVG vector rendering
 - [ ] Enjoy writing in Markdown every day!
 
+## HTML Tables
+
+HTML blocks support what Markdown tables can't, such as cells that span rows and columns:
+
+<table>
+  <thead>
+    <tr><th rowspan="2">Theme</th><th colspan="2">Surface</th><th rowspan="2">Accent</th></tr>
+    <tr><th>Page</th><th>Code</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><b>Paper</b><br>Pencil HB2</td>
+      <td align="center"><code>#F6F1E6</code></td>
+      <td align="center">Ruled</td>
+      <td rowspan="2">Follows <kbd>⌘⇧T</kbd></td>
+    </tr>
+    <tr>
+      <td><b>Blackboard</b><br>Chalk</td>
+      <td colspan="2" align="center">Dark green slate</td>
+    </tr>
+  </tbody>
+</table>
+
 ## Syntax-Highlighted Code Blocks
 
 ```rust

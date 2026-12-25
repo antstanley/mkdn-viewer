@@ -4,7 +4,8 @@
 //! row it belongs to and its render order within that row. Rendering registers a
 //! segment's text, and the [`Tracker`] element records its laid-out [`TextLayout`]
 //! after prepaint so mouse positions map to byte offsets. Rows that were never rendered
-//! fall back to text the caller derives from the document model.
+//! fall back to text the caller derives from the document model. An HTML page registers
+//! each paragraph and table cell it paints as a segment of its own.
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, Element, Hitbox, HitboxBehavior, ElementId, GlobalElementId, HighlightStyle, Hsla,
     InspectorElementId, IntoElement, LayoutId, Pixels, Point, SharedString, StyledText,
@@ -17,6 +18,7 @@ use std::rc::Rc;
 
 use crate::markdown::Block;
 use crate::markdown::inline::plain_text;
+use crate::ui::html::HtmlPage;
 
 /// A caret position: segment key plus a byte offset into that segment's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -48,15 +50,23 @@ pub enum Sep {
     Line,
     /// The next cell in the same table row.
     Cell,
+    /// A cell this many columns after the previous one, skipping empty and spanned cells.
+    Cells(u16),
+    /// The first text of a table row, in this column.
+    Row(u16),
 }
 
 impl Sep {
-    fn as_str(self) -> &'static str {
-        match self {
-            Sep::Block => "\n\n",
-            Sep::Line => "\n",
-            Sep::Cell => "\t",
-        }
+    pub fn push_to(self, out: &mut String) {
+        let (start, tabs) = match self {
+            Sep::Block => ("\n\n", 0),
+            Sep::Line => ("\n", 0),
+            Sep::Cell => ("", 1),
+            Sep::Cells(n) => ("", n),
+            Sep::Row(n) => ("\n", n),
+        };
+        out.push_str(start);
+        out.extend(std::iter::repeat_n('\t', tabs.into()));
     }
 }
 
@@ -69,8 +79,36 @@ struct Segment {
 #[derive(Clone)]
 struct Live {
     key: (usize, u32),
-    layout: TextLayout,
+    layout: LiveLayout,
     bounds: Bounds<Pixels>,
+}
+
+/// Maps window positions to byte offsets in a painted segment.
+#[derive(Clone)]
+enum LiveLayout {
+    Text(TextLayout),
+    Html {
+        page: Rc<HtmlPage>,
+        segment: usize,
+        /// Window position of the page's top left corner.
+        origin: Point<Pixels>,
+    },
+}
+
+impl LiveLayout {
+    fn offset_at(&self, point: Point<Pixels>) -> usize {
+        match self {
+            Self::Text(layout) => layout
+                .index_for_position(point)
+                .unwrap_or_else(|i| i)
+                .min(layout.len()),
+            Self::Html {
+                page,
+                segment,
+                origin,
+            } => page.offset_at(*segment, point - *origin),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -161,15 +199,10 @@ impl TextSelection {
                     .then(a.key.cmp(&b.key))
             })?
         };
-        let offset = best
-            .layout
-            .index_for_position(point)
-            .unwrap_or_else(|i| i)
-            .min(best.layout.len());
         Some(Pos {
             row: best.key.0,
             seq: best.key.1,
-            offset,
+            offset: best.layout.offset_at(point),
         })
     }
 
@@ -219,7 +252,7 @@ impl TextSelection {
                         };
                         let piece = seg.text.get(r).unwrap_or_default();
                         if !out.is_empty() {
-                            out.push_str(seg.sep.as_str());
+                            seg.sep.push_to(&mut out);
                         }
                         out.push_str(piece);
                     }
@@ -227,14 +260,18 @@ impl TextSelection {
                 None => {
                     if let Some(text) = fallback(row).filter(|t| !t.is_empty()) {
                         if !out.is_empty() {
-                            out.push_str(fallback_sep.as_str());
+                            fallback_sep.push_to(&mut out);
                         }
                         out.push_str(&text);
                     }
                 }
             }
         }
-        let cleaned: String = out.chars().filter(|&c| c != '\u{202F}').collect();
+        let cleaned: String = out
+            .chars()
+            // Inline code padding, and images inside HTML text.
+            .filter(|&c| !matches!(c, '\u{202F}' | '\u{FFFC}'))
+            .collect();
         (!cleaned.is_empty()).then_some(cleaned)
     }
 }
@@ -384,6 +421,70 @@ pub fn text(
     .into_any_element()
 }
 
+/// The segments of an HTML page, registered as part of the current [`row`].
+pub struct HtmlSegments {
+    row: usize,
+    first: u32,
+    range: Option<(Pos, Pos)>,
+    pub color: Hsla,
+    registry: Rc<RefCell<Registry>>,
+}
+
+/// Makes an HTML page's text selectable when rendered inside [`row`].
+pub fn html(segments: &[crate::html::Segment]) -> Option<HtmlSegments> {
+    SESSION.with(|s| {
+        let mut s = s.borrow_mut();
+        let session = s.as_mut()?;
+        let row = session.row?;
+        let first = session.next;
+        session.next += segments.len() as u32;
+        session
+            .registry
+            .borrow_mut()
+            .rows
+            .entry(row)
+            .or_default()
+            .extend(segments.iter().map(|seg| Segment {
+                text: seg.text.clone(),
+                sep: seg.sep,
+            }));
+        Some(HtmlSegments {
+            row,
+            first,
+            range: session.range,
+            color: session.color,
+            registry: session.registry.clone(),
+        })
+    })
+}
+
+impl HtmlSegments {
+    /// The selected bytes of segment `index`, which holds `len` bytes.
+    pub fn selected(&self, index: usize, len: usize) -> Option<Range<usize>> {
+        let (start, end) = self.range?;
+        clip((self.row, self.first + index as u32), len, start, end)
+    }
+
+    /// Records a painted segment for hit testing.
+    pub fn painted(
+        &self,
+        page: &Rc<HtmlPage>,
+        segment: usize,
+        origin: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+    ) {
+        self.registry.borrow_mut().live.push(Live {
+            key: (self.row, self.first + segment as u32),
+            layout: LiveLayout::Html {
+                page: page.clone(),
+                segment,
+                origin,
+            },
+            bounds,
+        });
+    }
+}
+
 fn build(
     text: SharedString,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
@@ -479,7 +580,7 @@ impl Element for Tracker {
         self.inner.prepaint(window, cx);
         self.registry.borrow_mut().live.push(Live {
             key: self.key,
-            layout: self.layout.clone(),
+            layout: LiveLayout::Text(self.layout.clone()),
             bounds,
         });
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
@@ -531,7 +632,9 @@ fn push_block(block: &Block, items: Option<Range<usize>>, out: &mut String) {
         }
         Block::CodeBlock { code, .. } => out.push_str(code.trim_end_matches('\n')),
         Block::DisplayMath { pretty, .. } => out.push_str(pretty),
-        Block::HtmlFallback(text) => out.push_str(text),
+        Block::Html { source, text } => {
+            out.push_str(&crate::html::plain_text(source).unwrap_or_else(|| text.clone()))
+        }
         Block::BlockQuote(blocks)
         | Block::Callout { blocks, .. }
         | Block::Details {

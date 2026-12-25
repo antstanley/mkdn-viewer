@@ -6,7 +6,10 @@ mod table;
 mod styled;
 mod loading;
 mod images;
-mod selection;
+pub(crate) mod selection;
+mod html;
+#[cfg(test)]
+mod html_tests;
 mod file_icons;
 mod language_icons;
 pub mod toolbar;
@@ -316,6 +319,8 @@ impl ViewerView {
                 }
             }
         }
+
+        needs_notify |= self.render_cache.html.take_arrived();
 
         // 3. Expire temporary UI toasts / copy badges
         let now = Instant::now();
@@ -1285,6 +1290,7 @@ impl Render for ViewerView {
             .max(320.0);
 
         self.images.update(cx, |images, _| images.begin_frame());
+        self.render_cache.html.begin_frame();
         let layout = (
             max_width_px
                 .unwrap_or(available_pane_px)

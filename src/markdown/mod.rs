@@ -1,8 +1,11 @@
+mod html_block;
 pub mod inline;
 pub mod obsidian;
 
+use html_block::OpenContainers;
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use regex::Regex;
+use std::collections::VecDeque;
 use std::sync::OnceLock;
 
 use crate::frontmatter::{Frontmatter, extract_frontmatter};
@@ -111,7 +114,11 @@ pub enum Block {
         body_blocks: Vec<Block>,
     },
     ThematicBreak,
-    HtmlFallback(String),
+    Html {
+        source: String,
+        /// Roughly what the source shows, without markup.
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -129,8 +136,16 @@ pub fn parse_indexed(raw: &str) -> (ParsedDocument, std::collections::HashMap<St
     let mut headings = std::collections::HashMap::new();
     let offset = usize::from(parsed.frontmatter.is_some());
     for (idx, block) in parsed.blocks.iter().enumerate() {
-        if let crate::markdown::Block::Heading { slug, .. } = block {
-            headings.entry(slug.clone()).or_insert(idx + offset);
+        match block {
+            Block::Heading { slug, .. } => {
+                headings.entry(slug.clone()).or_insert(idx + offset);
+            }
+            Block::Html { source, .. } => {
+                for id in html_block::ids(source) {
+                    headings.entry(id.to_string()).or_insert(idx + offset);
+                }
+            }
+            _ => {}
         }
     }
     (parsed, headings)
@@ -154,7 +169,9 @@ pub fn parse_markdown(source: &str) -> ParsedDocument {
     options.insert(Options::ENABLE_WIKILINKS);
 
     let mut cursor = EventCursor {
-        events: Parser::new_ext(&cleaned, options).peekable(),
+        events: Parser::new_ext(&cleaned, options),
+        queue: VecDeque::new(),
+        unclosed: 0,
     };
     let mut footnotes = Vec::new();
     let blocks = cursor.parse_blocks(&mut footnotes);
@@ -204,6 +221,7 @@ fn compute_stats(blocks: &[Block]) -> (usize, usize) {
                     }
                 }
             }
+            Block::Html { text, .. } => words += text.split_whitespace().count(),
             Block::Details { summary, body_blocks } => {
                 words += summary.split_whitespace().count();
                 let (w, h) = compute_stats(body_blocks);
@@ -217,16 +235,66 @@ fn compute_stats(blocks: &[Block]) -> (usize, usize) {
 }
 
 struct EventCursor<'a> {
-    events: std::iter::Peekable<Parser<'a>>,
+    events: Parser<'a>,
+    /// Events that were looked ahead at, to be read again before `events`.
+    queue: VecDeque<Event<'a>>,
+    /// Number of tables and lists in HTML that turned out never to be closed.
+    unclosed: usize,
 }
+
+/// Limits on the search for the end of an HTML table or list.
+const MAX_CONTAINER_EVENTS: usize = 100_000;
+const MAX_UNCLOSED: usize = 8;
 
 impl<'a> EventCursor<'a> {
     fn peek(&mut self) -> Option<&Event<'a>> {
-        self.events.peek()
+        if self.queue.is_empty() {
+            self.queue.extend(self.events.next());
+        }
+        self.queue.front()
     }
 
     fn next(&mut self) -> Option<Event<'a>> {
-        self.events.next()
+        self.queue.pop_front().or_else(|| self.events.next())
+    }
+
+    /// Completes an HTML table or list that contains blank lines, which end an HTML block in
+    /// Markdown. Whatever is between its parts is Markdown, converted to HTML here. Returns
+    /// `None`, consuming nothing, if the container isn't closed.
+    fn rest_of_container(&mut self, html: &str) -> Option<String> {
+        let mut open = OpenContainers::default();
+        open.read(html);
+        if !open.any() || self.unclosed >= MAX_UNCLOSED {
+            return None;
+        }
+        let mut events = Vec::new();
+        let mut depth = 0usize;
+        while events.len() < MAX_CONTAINER_EVENTS {
+            let Some(event) = self.next() else {
+                break;
+            };
+            match &event {
+                Event::Start(_) => depth += 1,
+                Event::End(_) if depth == 0 => {
+                    self.queue.push_front(event);
+                    break;
+                }
+                Event::End(_) => depth -= 1,
+                Event::Html(h) | Event::InlineHtml(h) => open.read(h),
+                _ => {}
+            }
+            events.push(event);
+            if depth == 0 && !open.any() {
+                let mut rest = String::new();
+                pulldown_cmark::html::push_html(&mut rest, events.into_iter());
+                return Some(rest);
+            }
+        }
+        self.unclosed += 1;
+        for event in events.into_iter().rev() {
+            self.queue.push_front(event);
+        }
+        None
     }
 
     fn parse_blocks(&mut self, footnotes: &mut Vec<FootnoteDef>) -> Vec<Block> {
@@ -370,39 +438,32 @@ impl<'a> EventCursor<'a> {
                     if in_details && html.trim_start().starts_with("</details>") {
                         break;
                     }
-                    // Also handle multi-block `<details>...</details>` if split across HTML blocks
+                    let html = html_block::strip_comments(&html);
                     let trimmed = html.trim();
-                    if let Some(svg_block) = extract_svg_block(trimmed) {
-                        blocks.push(Block::InlineSvg {
-                            svg: svg_block,
-                            caption: None,
-                        });
-                    } else if let Some(video_block) = extract_html_video(trimmed) {
-                        blocks.push(video_block);
-                    } else if let Some(embed_block) = extract_html_video_iframe(trimmed) {
-                        blocks.push(embed_block);
-                    } else if let Some(img_block) = extract_html_img(trimmed) {
-                        blocks.push(img_block);
-                    } else if let Some(details) = extract_details_block(trimmed) {
-                        blocks.push(details);
-                    } else if trimmed.eq_ignore_ascii_case("<hr>")
-                        || trimmed.eq_ignore_ascii_case("<hr/>")
-                        || trimmed.eq_ignore_ascii_case("<hr />")
-                    {
-                        blocks.push(Block::ThematicBreak);
-                    } else if trimmed.starts_with("<details") && !trimmed.contains("</details>") {
-                        // Collect following blocks until `</details>` HTML block
-                        let summary = extract_summary_tag(trimmed).unwrap_or_else(|| "Details".to_string());
-                        let body_blocks = self.parse_until(footnotes, true);
-                        blocks.push(Block::Details {
+                    let lower = trimmed.to_ascii_lowercase();
+                    let is_details = lower.starts_with("<details");
+                    if is_details && !lower.contains("</details>") {
+                        // Collect following blocks until the `</details>` HTML block
+                        if let Some(Block::Details {
                             summary,
-                            body_blocks,
-                        });
-                    } else if !trimmed.is_empty() && !trimmed.starts_with("<!--") {
-                        let stripped = strip_html_tags(trimmed);
-                        if !stripped.trim().is_empty() {
-                            blocks.push(Block::HtmlFallback(stripped));
+                            mut body_blocks,
+                        }) = extract_details_block(&format!("{trimmed}</details>"))
+                        {
+                            body_blocks.extend(self.parse_until(footnotes, true));
+                            blocks.push(Block::Details {
+                                summary,
+                                body_blocks,
+                            });
                         }
+                    } else if is_details
+                        && lower.ends_with("</details>")
+                        && lower.matches("<details").count() == 1
+                        && let Some(details) = extract_details_block(trimmed)
+                    {
+                        blocks.push(details);
+                    } else {
+                        let rest = self.rest_of_container(trimmed).unwrap_or_default();
+                        blocks.extend(html_block::convert(&format!("{trimmed}\n{rest}")));
                     }
                 }
                 Event::Start(Tag::DefinitionList) => {

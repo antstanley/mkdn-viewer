@@ -48,6 +48,9 @@ fn read(path: &Path, theme: ThemeMode, owner: std::sync::Weak<()>) -> anyhow::Re
     Ok(match kind {
         FileKind::Markdown => {
             let (parsed, headings) = crate::markdown::parse_indexed(&raw);
+            if raw.contains("</") {
+                crate::html::warm_up();
+            }
             Loaded::Markdown(raw, parsed, headings)
         }
         FileKind::Svg => {
@@ -90,6 +93,7 @@ impl ViewerView {
         self.video_players.clear();
         self.active_diagram_drag = None;
         self.copied_block = None;
+        self.render_cache.html.release(cx);
         self.render_cache = Default::default();
     }
 

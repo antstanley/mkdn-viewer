@@ -28,7 +28,7 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
   - The crossed-out eye hides a column and clears its filter and sort. **Show hidden** restores all columns.
   - Click a column name, row number or cell. Drag or Shift-click to extend the selection. **⌘A** selects the visible table. **⌘C** copies tab-separated values in display order, including headers for whole columns or the entire table.
 - **Complete Markdown Support**
-  - **CommonMark**: Headings (`H1`–`H6` with anchor scrolling), paragraphs, emphasis, strong, nested lists, blockquotes, horizontal rules, images, links, inline HTML (`<details>`, `<svg>`, `<img>`, `<br>`).
+  - **CommonMark**: Headings (`H1`–`H6` with anchor scrolling), paragraphs, emphasis, strong, nested lists, blockquotes, horizontal rules, images, links, HTML blocks.
   - **GFM**: Column-aligned tables, task lists (`- [x]` / `- [ ]`), strikethrough (`~~text~~`), footnotes, autolinks, and GitHub Alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`).
   - **Obsidian Markdown**: `[[Wikilinks]]`, `[[Target|Alias]]`, `[[Note#Heading]]`, `![[Embedded Notes & Media]]`, `==Highlights==`, `%%Hidden Comments%%`, foldable callouts (`> [!tip]+` / `> [!warning]-`), `#tags`, and LaTeX math (`$...$` / `$$...$$`).
   - **Frontmatter**: Full **YAML** (`---`), **TOML** (`+++`), and **JSON** frontmatter rendered as a collapsible Obsidian-style **Properties** card with tag pills and typed values.
@@ -45,6 +45,9 @@ A fast, GPU-accelerated native macOS Markdown, Mermaid, and SVG viewer built wit
   - Built-in decoding: PNG (and APNG), JPEG, GIF, WebP, BMP, ICO, TIFF, QOI, DDS, OpenEXR, Radiance HDR and Netpbm (`.pnm`, `.pbm`, `.pgm`, `.ppm`, `.pam`).
   - Decoded by macOS ImageIO: HEIC/HEIF (iPhone photos), AVIF, JPEG XL, JPEG 2000, Photoshop `.psd`, `.icns`, TGA, PICT, SGI, KTX/ASTC/PVR textures, and camera RAW (`.dng`, `.cr2`, `.cr3`, `.nef`, `.arw`, `.orf`, `.raf`, `.rw2` and more). Photos are shown upright using their EXIF orientation, and images larger than 8192 px on the long edge are downsampled.
   - All of these work as standalone files and in Markdown `![alt](photo.heic)` links and Obsidian `![[photo.heic]]` embeds.
+- **HTML and CSS**
+  - HTML blocks in Markdown are laid out by the [Blitz](https://github.com/DioxusLabs/blitz) engine: tables with `rowspan` / `colspan`, alignment and nested content, definition lists, figures, badges and inline styles, in Paper or Blackboard colours. Blocks wider than the page scroll sideways.
+  - HTML and CSS only. Scripts never run and `<iframe>` pages are not loaded.
 - **Full SVG Vector Rendering**
   - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation and interactive zoom & pan for standalone `.svg` files. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.
   - Standalone `.svg` and image files fill the content pane and open fitted to it, never enlarged beyond 100%. Choose a preset zoom (`25%`, `50%`, `100%`, `200%`) or use `−` / `+`, **Fit**, `⌘+` / `⌘−` (step through `10%–400%`), `⌘0` (actual size) and `⌘9` (fit). Scroll or drag to pan. Pinch or `⌘+Scroll` to zoom at the cursor, and double-click to toggle **100% ↔ Fit**.

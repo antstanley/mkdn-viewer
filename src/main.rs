@@ -4,6 +4,7 @@ mod file_tree;
 mod fonts;
 mod frontmatter;
 mod highlight;
+mod html;
 mod markdown;
 mod mermaid;
 mod native_image;

@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use crate::markdown::ParsedDocument;
+use super::html::HtmlCache;
 use super::selection::{self, Sep};
 use super::styled::build_styled_text;
 use crate::theme::ThemeMode;
@@ -62,6 +63,7 @@ pub(super) struct DocumentCache {
     code: RefCell<HashMap<String, Rc<Code>>>,
     notes: RefCell<HashMap<PathBuf, Rc<ParsedDocument>>>,
     links: RefCell<HashMap<(PathBuf, String), Option<PathBuf>>>,
+    pub(super) html: Rc<HtmlCache>,
 }
 
 impl DocumentCache {
@@ -716,11 +718,28 @@ pub(super) fn render_block_chunk(
             .child(div().w_full().h(px(1.0)).bg(pal.border))
             .into_any_element(),
 
-        Block::HtmlFallback(text) => div()
+        Block::Html { source, text } => div()
             .w_full()
-            .mb(px(sc.paragraph_gap))
-            .text_color(pal.text_secondary)
-            .child(plain_selectable(text.clone(), Sep::Block))
+            .min_w(px(0.0))
+            .mb(px(if ctx.nested && is_last { 0.0 } else { sc.paragraph_gap }))
+            .child(
+                super::html::render_html_block(
+                    id_prefix,
+                    source,
+                    &ctx.cache.html,
+                    ctx.max_media_width,
+                    ctx.active_file,
+                    pal,
+                    sc,
+                    cx,
+                )
+                .unwrap_or_else(|| {
+                    div()
+                        .text_color(pal.text_secondary)
+                        .child(plain_selectable(text.clone(), Sep::Block))
+                        .into_any_element()
+                }),
+            )
             .into_any_element(),
     }
 }
