@@ -1,6 +1,6 @@
 use gpui::{
-    Context, FontWeight, MouseButton, MouseDownEvent, ObjectFit, SharedString, canvas, div, img,
-    prelude::*, px,
+    App, Bounds, Context, DispatchPhase, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ObjectFit, Point, SharedString, Window, canvas, div, img, prelude::*, px,
 };
 use std::collections::HashSet;
 
@@ -559,6 +559,19 @@ fn selectable_pane(
     cx: &mut Context<ViewerView>,
 ) -> gpui::Div {
     let viewport = view.selection.viewport.clone();
+    let viewer = cx.weak_entity();
+    // Elements get no mouse moves from outside the window, where a drag can continue.
+    let follow_drag = move |_, _, window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            let inside = Bounds {
+                origin: Point::default(),
+                size: window.viewport_size(),
+            };
+            if phase == DispatchPhase::Bubble && !inside.contains(&event.position) {
+                let _ = viewer.update(cx, |this, cx| this.selection_mouse_move(event, cx));
+            }
+        });
+    };
     el.relative()
         .on_mouse_down(
             MouseButton::Left,
@@ -567,7 +580,7 @@ fn selectable_pane(
             }),
         )
         .child(
-            canvas(move |bounds, _, _| viewport.set(bounds), |_, _, _, _| {})
+            canvas(move |bounds, _, _| viewport.set(bounds), follow_drag)
                 .absolute()
                 .size_full(),
         )

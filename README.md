@@ -38,8 +38,8 @@ A fast, GPU-accelerated native macOS Markdown, HTML, Mermaid, and SVG viewer bui
   - Powered by `merman` (35 diagram families: Flowcharts, Sequence, Class, State, ER, Gantt, Pie, GitGraph, Mindmap, Timeline, Quadrant, XYChart, Sankey, C4, Architecture, etc.) with a crisp high-contrast **Paper & Chalkboard** SF Pro theme and a **Diagram / Source** toggle. Zero browser or Node.js runtime required.
   - **Interactive Zoom & Pan**: Click-and-drag to pan in 2D, pinch on the trackpad or hold `⌘+Scroll` to zoom (`10%–400%`) centered on the cursor, double-click to toggle **100% ↔ Fit**, or use the header `− / 100% / +`, **Fit**, and **Expand** controls. Diagrams stay vector-sharp at any magnification via Retina tile rasterization directly from `usvg::Tree`.
 - **Text Selection & Copy**
-  - Drag across rendered Markdown, code blocks, Markdown tables and source views to select text, even across blocks. Double-click selects a word, triple-click a paragraph, table cell or line, and Shift-click extends the selection. Dragging past the top or bottom edge of a Markdown preview scrolls it.
-  - `⌘C` copies the selection. Markdown table cells are separated by tabs and rows by new lines, so they paste cleanly into spreadsheets. `⌘A` selects the whole document and `Esc` clears the selection.
+  - Drag across rendered Markdown, HTML, code blocks, tables and source views to select text, even across blocks. Double-click selects a word, triple-click a paragraph, table cell or line, and Shift-click extends the selection. Dragging past the top or bottom edge of a preview scrolls it.
+  - `⌘C` copies the selection. Table cells are separated by tabs and rows by new lines, so they paste cleanly into spreadsheets. `⌘A` selects the whole document and `Esc` clears the selection.
   - The toolbar **Copy** button copies the selection, or the whole file when nothing is selected.
 - **Images**
   - Built-in decoding: PNG (and APNG), JPEG, GIF, WebP, BMP, ICO, TIFF, QOI, DDS, OpenEXR, Radiance HDR and Netpbm (`.pnm`, `.pbm`, `.pgm`, `.ppm`, `.pam`).
@@ -48,6 +48,7 @@ A fast, GPU-accelerated native macOS Markdown, HTML, Mermaid, and SVG viewer bui
 - **HTML and CSS**
   - HTML blocks in Markdown are laid out by the [Blitz](https://github.com/DioxusLabs/blitz) engine: tables with `rowspan` / `colspan`, alignment and nested content, definition lists, figures, badges and inline styles, in Paper or Blackboard colours. Blocks wider than the page scroll sideways.
   - `.html` and `.htm` files open as pages with their own stylesheets, images and fonts, and follow the theme through `prefers-color-scheme`. Switch between **Preview** and highlighted **Raw** source from the toolbar or with `⌘E`, and use `⌘+` / `⌘−` to zoom.
+  - Links open files and web pages or jump to an anchor, and `<details>` open and close.
   - HTML and CSS only. Scripts never run and `<iframe>` pages are not loaded.
 - **Full SVG Vector Rendering**
   - Powered by `resvg` + `usvg` at 2× Retina HiDPI with `currentColor` light/dark theme adaptation and interactive zoom & pan for standalone `.svg` files. Works for standalone `.svg` files in the sidebar/CLI, Markdown `![alt](diagram.svg)` links, Obsidian `![[diagram.svg]]` embeds, inline `<svg>` HTML blocks, and fenced ```` ```svg ```` blocks.

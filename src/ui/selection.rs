@@ -181,6 +181,17 @@ impl TextSelection {
         });
     }
 
+    /// Window bounds of the painted segment containing `text`.
+    #[cfg(test)]
+    pub fn find(&self, text: &str) -> Option<Bounds<Pixels>> {
+        let registry = self.registry.borrow();
+        let live = registry.live.iter().find(|live| {
+            let segment = registry.rows.get(&live.key.0).and_then(|r| r.get(live.key.1 as usize));
+            segment.is_some_and(|s| s.text.contains(text))
+        })?;
+        Some(live.bounds)
+    }
+
     /// Maps a window position to a caret position. With `exact`, the point must fall
     /// inside a painted segment; otherwise the nearest painted segment is used.
     pub fn hit(&self, point: Point<Pixels>, exact: bool) -> Option<Pos> {
